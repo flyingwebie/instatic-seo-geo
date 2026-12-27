@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Alert,
   Button,
+  Heading,
   Input,
   RangeTabs,
   Select,
@@ -10,6 +11,7 @@ import {
 } from "@instatic/host-ui";
 import {
   totals,
+  type AiAnswers,
   type Metrics,
   type VisibilityReport,
 } from "../../src/integrations";
@@ -55,6 +57,72 @@ const shortPage = (url: string) => {
     return url;
   }
 };
+
+/** Clicks and impressions from Google's AI Overviews and AI Mode. */
+function GoogleAiAnswers({ ai }: { ai: AiAnswers | undefined }) {
+  const empty = !!ai && !ai.error && !ai.daily.length && !ai.pages.length;
+  return (
+    <Section
+      title="Google AI answers"
+      description="How often your pages appear in Google's AI Overviews and AI Mode, and how often people click through to your site. Google does not say which questions were asked. ChatGPT, Claude and other assistants are not included."
+    >
+      {!ai && <Text>Refresh the report to add the figures for Google's AI answers.</Text>}
+      {ai?.error && (
+        <Alert tone="warning" title="Google did not return its AI figures">
+          {ai.error} The rest of the report is not affected.
+        </Alert>
+      )}
+      {empty && (
+        <Text>
+          Google reports nothing for this period. That can mean your pages were not shown, or
+          were shown too rarely to count. Try three months.
+        </Text>
+      )}
+      {ai && !ai.error && !empty && (
+        <Stack gap={16}>
+          <Grid min={190}>
+            <Tile
+              label="Times shown"
+              value={formatNumber(ai.totals.impressions)}
+              delta={change(ai.totals.impressions, ai.previous?.impressions)}
+              sub={ai.previous ? `vs ${formatNumber(ai.previous.impressions)} the period before` : undefined}
+            />
+            <Tile
+              label="Clicks"
+              value={formatNumber(ai.totals.clicks)}
+              delta={change(ai.totals.clicks, ai.previous?.clicks)}
+              sub={ai.previous ? `vs ${formatNumber(ai.previous.clicks)}` : undefined}
+            />
+            <Tile
+              label="Click-through rate"
+              value={formatPercent(ai.totals.ctr)}
+              delta={change(ai.totals.ctr, ai.previous?.ctr)}
+              sub={ai.previous ? `vs ${formatPercent(ai.previous.ctr)}` : undefined}
+            />
+          </Grid>
+          <TrendChart
+            label="Times shown in AI answers"
+            tint="var(--accent-2)"
+            points={ai.daily.map((row) => ({ date: row.date, value: row.impressions }))}
+          />
+          <Heading level={4}>Pages shown most in AI answers</Heading>
+          <BarList
+            tint="var(--accent-2)"
+            items={[...ai.pages]
+              .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks)
+              .slice(0, 10)
+              .map((row) => ({
+                label: shortPage(row.page),
+                value: row.impressions,
+                detail: `${formatNumber(row.clicks)} ${row.clicks === 1 ? "click" : "clicks"}`,
+              }))}
+            empty="Google did not name the pages for this period."
+          />
+        </Stack>
+      )}
+    </Section>
+  );
+}
 
 export function Performance(props: {
   provider: Provider;
@@ -112,7 +180,7 @@ export function Performance(props: {
     <Stack gap={16}>
       <Section
         title="Search performance"
-        description="Clicks and impressions from your own verified Search Console or Bing Webmaster property. Add credentials in the plugin's Settings panel. AI citations are not included in these numbers."
+        description="Clicks and impressions from your own verified Search Console or Bing Webmaster property. Add credentials in the plugin's Settings panel."
       >
         <Grid min={220}>
           <Select
@@ -242,6 +310,8 @@ export function Performance(props: {
               points={(report.daily ?? []).map((row) => ({ date: row.date, value: row[metric] }))}
             />
           </Section>
+
+          {report.provider === "google" && <GoogleAiAnswers ai={report.ai} />}
 
           <Grid min={340}>
             <Section title="Top search queries" description="By clicks in this period.">
