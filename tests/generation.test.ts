@@ -212,4 +212,111 @@ describe("Generation lifecycle and current eligibility", () => {
       }),
     ).not.toContain("hreflang=");
   });
+  test("a copied page is generated again when its parent is renamed, and its breadcrumbs follow", async () => {
+    const child = document("/services/web", undefined, { title: "Web" });
+    const host = fakeHost([
+      document("/services", undefined, { title: "Services" }),
+      child,
+      document("/about"),
+    ]);
+    await complete(host.service);
+    const crumbs = async () => {
+      const result = await host.service.enrich(child.html, {
+        urlPath: "/services/web",
+        pageId: "/services/web",
+      });
+      return result.match(/"BreadcrumbList".*?\]/)?.[0] ?? "";
+    };
+    expect(await crumbs()).toContain('"name":"Services"');
+    host.refreshes.length = 0;
+    host.setDocuments([
+      document("/services", undefined, { title: "What we do", revision: "r2" }),
+      child,
+      document("/about"),
+    ]);
+    await complete(host.service);
+    expect(host.refreshes.flat().toSorted()).toEqual(["/services", "/services/web"]);
+    expect(await crumbs()).toContain('"name":"What we do"');
+  });
+  test("a copied page gets its language links refreshed when a translation becomes available or drops out", async () => {
+    const french = (html: string, revision: string) => ({
+      ...document("/fr", undefined, { revision }),
+      html,
+    });
+    const html = document("/fr").html.replace('lang="en"', 'lang="fr"');
+    const hiddenHtml = html.replace("<head>", '<head><meta name="robots" content="noindex">');
+    const host = fakeHost([document("/en"), french(hiddenHtml, "r1"), document("/about")]);
+    host.values.options =
+      '{"translations":[[{"path":"/en","language":"en"},{"path":"/fr","language":"fr"}]]}';
+    await complete(host.service);
+    host.refreshes.length = 0;
+    host.setDocuments([document("/en"), french(html, "r2"), document("/about")]);
+    await complete(host.service);
+    expect(host.refreshes.flat().toSorted()).toEqual(["/en", "/fr"]);
+    host.refreshes.length = 0;
+    host.setDocuments([document("/en"), document("/about")]);
+    await complete(host.service);
+    // The French page is gone, so the English one is checked again.
+    expect(host.refreshes.flat()).toEqual(["/en"]);
+  });
+  test("progress is saved after every copied page, so an interrupted request does not start over", async () => {
+    const pages = ["/a", "/b", "/c", "/d"].map((path) => document(path));
+    const host = fakeHost(pages);
+    await complete(host.service);
+    host.setDocuments([...pages, document("/e")]);
+    const original = host.api.cms.storage.collection;
+    let copies = 0;
+    host.api.cms.storage.collection = (resource) => {
+      const inner = original(resource);
+      return resource !== "documents"
+        ? inner
+        : {
+            ...inner,
+            create: async (data) => {
+              if (++copies === 3) throw new Error("Request cut off");
+              return inner.create(data);
+            },
+          };
+    };
+    const logged = console.error;
+    console.error = () => {};
+    try {
+      await expect(host.service.rebuild()).rejects.toThrow("cut off");
+    } finally {
+      console.error = logged;
+    }
+    const pending = host.records.find((record) => record.data.key === "pending");
+    expect(JSON.parse(String(pending?.data.value)).offset).toBe(2);
+    await complete(host.service);
+    expect((await host.service.status()).generated).toBe(5);
+  });
+  test("a saved redirect that turns a remembered one round never takes the sitemap down", async () => {
+    const host = fakeHost([document("/old")]);
+    await complete(host.service);
+    host.setDocuments([document("/new", undefined, { id: "/old" })]);
+    await complete(host.service);
+    expect((await host.service.publicFile("/old")).status).toBe(301);
+    host.setDocuments([document("/other")]);
+    host.values.options = '{"redirects":[{"from":"/new","to":"/old"}]}';
+    for (const path of ["/sitemap.xml", "/new", "/old"]) {
+      const file = await host.service.publicFile(path);
+      expect([path, file.status]).toEqual([path, path === "/sitemap.xml" ? 200 : 404]);
+    }
+    await complete(host.service);
+    const status = await host.service.status();
+    expect(status.lifecycle.state).toBe("ready");
+    expect(status.findings.find((item) => item.code === "generation.redirects-reset")?.path).toBe("/old");
+    expect((await host.service.publicFile("/sitemap.xml")).status).toBe(200);
+  });
+  test("the published page carries the same page name in its breadcrumbs as the generated record", async () => {
+    const page = document("/about", undefined, { title: "About us" });
+    const host = fakeHost([page]);
+    await complete(host.service);
+    const html = await host.service.enrich(page.html, {
+      urlPath: "/about",
+      pageId: "/about",
+      publishedAt: "2027-01-01T00:00:00Z",
+    });
+    expect(html).toContain('"name":"About us"');
+  });
 });

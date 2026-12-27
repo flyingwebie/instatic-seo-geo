@@ -1,4 +1,4 @@
-import type { GeneratedPage } from "./page";
+import { schemaTypes, type GeneratedPage } from "./page";
 import type { Finding, SiteOptions } from "./config";
 
 export type LinkSuggestion = { from: string; to: string; reason: string };
@@ -127,7 +127,7 @@ export function auditSite(
         );
     }
     const schemaPage = page.schemas.find(
-      (schema) => schema["@type"] === "WebPage",
+      (schema) => schemaTypes(schema).includes("WebPage"),
     );
     if (
       schemaPage &&

@@ -275,6 +275,22 @@ describe("Published content representations", () => {
         [next],
       ),
     ).toThrow("cycle");
+    // A remembered redirect gives way to a newer saved one that turns it
+    // round; the others keep working.
+    const dropped: string[] = [];
+    expect(
+      redirectsFor(
+        { redirects: [{ from: "/b", to: "/a" }] },
+        [],
+        [next],
+        [
+          { from: "/a", to: "/b", status: 301 },
+          { from: "/older", to: "/new", status: 301 },
+        ],
+        dropped,
+      ),
+    ).toEqual([{ from: "/older", to: "/new", status: 301 }]);
+    expect(dropped).toEqual(["/a"]);
     expect(() =>
       parseOptions('{"redirects":[{"from":"/old","to":"//evil.example"}]}'),
     ).toThrow("site-relative");

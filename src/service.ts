@@ -17,6 +17,7 @@ import {
   GeneratedPageSchema,
   generateDocument,
   fingerprint,
+  pageDependencies,
   type GeneratedPage,
 } from "./page";
 import {
@@ -176,6 +177,22 @@ function includedRoutes(
     (route) =>
       route.kind === "page" ||
       (options.collectionTables ?? ["posts"]).includes(route.tableSlug),
+  );
+}
+
+/** Paths in a translation group that only one of two generations can link. */
+function regroupedPaths(
+  before: readonly GeneratedPage[],
+  after: readonly GeneratedPage[],
+  options: SiteOptions,
+): Set<string> {
+  const was = eligibleTranslations(before, options);
+  const is = eligibleTranslations(after, options);
+  return new Set(
+    [
+      ...was.filter((group) => !is.includes(group)),
+      ...is.filter((group) => !was.includes(group)),
+    ].flatMap((group) => group.map((entry) => entry.path)),
   );
 }
 
@@ -358,8 +375,8 @@ export class PublicationService {
   /** The settings that decide what the sitemap, Markdown and llms.txt contain. */
   private exportSettings() {
     return {
-      // Changing generation semantics invalidates exports, including after a plugin upgrade.
-      format: 2,
+      // Changing generation semantics makes every page generate again, including after a plugin upgrade.
+      format: 3,
       origin: siteOrigin(this.api.cms.settings.get("siteUrl") ?? ""),
       options: parseOptions(this.api.cms.settings.get("options") ?? "{}"),
       llms: this.api.cms.settings.get<boolean>("llmsEnabled") === true,
@@ -466,7 +483,6 @@ export class PublicationService {
     const { config, configuration } = live;
     const inventory = await this.inventory();
     const generation = await this.state("current", GenerationSchema);
-    const servable = !!generation && this.servable(generation, live);
     // The last committed generation keeps answering until the next one
     // commits, so a publish or a settings change never empties the sitemap,
     // llms.txt, Markdown or redirects. Only pages still published at the same
@@ -494,8 +510,6 @@ export class PublicationService {
       generation,
       pages,
       routable,
-      /** The generation's exports are valid for the settings saved now. */
-      servable,
       /** The generation matches the published content and every setting. */
       fresh:
         !!generation &&
@@ -513,7 +527,6 @@ export class PublicationService {
       ...(state.generation
         ? {
             current: {
-              servable: state.servable,
               fresh: state.fresh,
               skipped: state.generation.skipped,
             },
@@ -821,7 +834,8 @@ export class PublicationService {
           const route = allowedRoutes[pending.offset]!;
           this.held(lease);
           // A page published unchanged since the last generation, under the
-          // same settings, is copied instead of rendered again.
+          // same settings, is copied instead of rendered again, unless its
+          // breadcrumbs or translations come from a page that did change.
           // Runs started before this option existed have no flag: full run.
           const unchanged = pending.full !== false
             ? undefined
@@ -830,12 +844,18 @@ export class PublicationService {
                   page.id === route.id &&
                   page.path === route.path &&
                   page.revision === route.revision &&
-                  page.configuration === configuration,
+                  page.configuration === configuration &&
+                  page.dependencies ===
+                    pageDependencies(route.path, inventory.routes, config.options),
               );
           if (unchanged) {
             await this.storeDocument(pending, route.path, JSON.stringify(unchanged));
             pending.offset++;
             this.advance(pending, "documents:" + pending.offset);
+            // Saved per copy: a request that is cut off resumes after the last
+            // copy, with the size budget counted right.
+            this.held(lease);
+            await this.save("pending", pending);
             // Copies are cheap; stay inside the request's time budget anyway.
             if (Date.now() - entered > IMAGE_BUDGET_MS) break;
             continue;
@@ -979,9 +999,22 @@ export class PublicationService {
     // After a publish with unchanged settings, only the pages rendered again
     // need their HTML refreshed: the host already ran this plugin's filter
     // on them when they were published, but before their new export existed.
+    // A page whose translations became complete or incomplete needs new
+    // language links too, even when it was copied.
+    const regrouped =
+      pending.full === false && config.options.translations?.length
+        ? regroupedPaths(
+            await previous(),
+            await this.pages(pending.id),
+            config.options,
+          )
+        : new Set<string>();
     const refreshable =
       pending.full === false
-        ? allowedRoutes.filter((route) => pending.changed?.includes(route.path))
+        ? allowedRoutes.filter(
+            (route) =>
+              pending.changed?.includes(route.path) || regrouped.has(route.path),
+          )
         : allowedRoutes;
     if (pending.htmlOffset < refreshable.length) {
       // A batch that failed is retried one page at a time.
@@ -1022,25 +1055,23 @@ export class PublicationService {
       throw new Error("Publication or configuration changed; restart generation.");
     const pages = await this.pages(pending.id);
     const earlier = await previous();
-    let redirects: Redirect[];
-    try {
-      redirects = redirectsFor(config.options, earlier, pages, current?.redirects);
-    } catch (error) {
-      // Saved redirects are checked when they are saved, so a cycle here comes
-      // from redirects remembered for renamed pages. Drop those and keep going
-      // rather than block every future generation; a real conflict still throws.
-      redirects = redirectsFor(config.options, earlier, pages, []);
-      pending.skipped = [
-        ...(pending.skipped ?? []),
-        {
-          step: "redirects",
-          path: "/",
-          message:
-            "Automatic redirects for renamed pages were reset: " +
-            (error instanceof Error ? error.message : String(error)),
-        },
-      ];
-    }
+    const dropped: string[] = [];
+    const redirects = redirectsFor(
+      config.options,
+      earlier,
+      pages,
+      current?.redirects,
+      dropped,
+    );
+    pending.skipped = [
+      ...(pending.skipped ?? []),
+      ...dropped.map((path) => ({
+        step: "redirects",
+        path,
+        message:
+          "The automatic redirect from this address was removed, because it formed a loop with a newer redirect.",
+      })),
+    ].slice(-200);
     // Validate discovery files before committing, retaining the old pointer
     // if any XML size or redirect validation fails.
     sitemapFiles(pages, config.origin, config.options);
@@ -1266,7 +1297,11 @@ export class PublicationService {
       id: context.contentId ?? context.pageId,
       kind: context.tableSlug ? "entry" : "page",
       tableSlug: context.tableSlug ?? "pages",
-      title: "",
+      // The same name the generation uses, so both write the same breadcrumbs.
+      title:
+        inventory.routes.find(
+          (item) => item.id === (context.contentId ?? context.pageId),
+        )?.title ?? "",
       revision: "",
       publishedAt: context.publishedAt ?? "",
       firstPublishedAt:
@@ -1434,9 +1469,8 @@ export class PublicationService {
         },
         body: "SEO generation is pending. Run Generate in the plugin admin page.",
       };
-    const redirect = redirectsFor(
+    const redirect = this.liveRedirects(
       state.options,
-      [],
       state.routable,
       state.generation.redirects,
     ).find((redirect) => redirect.from === source);
@@ -1484,6 +1518,24 @@ export class PublicationService {
         };
     }
     return notFound;
+  }
+  /**
+   * Redirects under the settings saved now. Settings that cannot be combined
+   * must not take the sitemap and the exports down with them.
+   */
+  private liveRedirects(
+    options: SiteOptions,
+    pages: readonly GeneratedPage[],
+    remembered: readonly Redirect[],
+  ): Redirect[] {
+    try {
+      return redirectsFor(options, [], pages, remembered);
+    } catch (error) {
+      console.error(
+        "[plugin:instatic.seo-geo] Redirects are paused: " + describeError(error),
+      );
+      return [];
+    }
   }
   async download() {
     const state = await this.current();

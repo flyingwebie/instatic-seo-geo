@@ -2,10 +2,12 @@ import { Type, type Static } from "@sinclair/typebox";
 import { AioReportSchema, auditAio, readRobots, robotsDirectives } from "./aio";
 import type { PublishedDocument, PublishedRoute } from "#instatic-sdk";
 import {
+  normalizePath,
   validate,
   FindingSchema,
   type SiteOptions,
   type PageOptions,
+  type Profile,
   type Finding,
 } from "./config";
 import {
@@ -21,6 +23,7 @@ import {
   remove,
   safeUrl,
   serializePage,
+  visibleText,
   isElement,
   type HtmlElement,
 } from "./html";
@@ -55,6 +58,11 @@ export const GeneratedPageSchema = Type.Object({
   ),
   schemas: Type.Array(JsonObjectSchema),
   findings: Type.Array(FindingSchema),
+  /**
+   * What this page's metadata takes from other pages. A page is only copied
+   * into the next generation while this still matches.
+   */
+  dependencies: Type.Optional(Type.String()),
   aio: Type.Optional(AioReportSchema),
 });
 export type GeneratedPage = Static<typeof GeneratedPageSchema>;
@@ -116,10 +124,101 @@ function leadText(main: HtmlElement): string {
   return head.slice(0, word).replace(/[\s,;:–—-]+$/, "") + "…";
 }
 
+const wordsOf = (value: string) =>
+  ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+
+/**
+ * A title without the site name that is added for the browser tab: "What we
+ * do | FWS" becomes "What we do". What follows the last " | " always goes.
+ * A dash or a dot can be part of the title itself, so what follows one only
+ * goes when it is little more than the site's name or its initials.
+ */
+export function cleanTitle(title: string, names: readonly string[]): string {
+  const known = names
+    .flatMap((name) => [
+      name,
+      name
+        .split(/\s+/)
+        .map((word) => word[0] ?? "")
+        .join(""),
+    ])
+    .map(wordsOf)
+    // Two letters or fewer would match ordinary words.
+    .filter((name) => name.trim().length > 2);
+  const count = (words: string) => words.trim().split(" ").length;
+  // "FWS Blog" is a site label; "How FWS grew in a year" is part of a title.
+  const branded = (part: string) => {
+    const words = wordsOf(part);
+    return known.some(
+      (name) => words.includes(name) && count(words) <= count(name) + 2,
+    );
+  };
+  const full = title.trim();
+  // "Site name | Page": keep the page.
+  const lead = /^(.+?)\s+[|·•–—-]\s+(\S.*)$/.exec(full);
+  if (lead && known.includes(wordsOf(lead[1]!)) && !branded(lead[2]!))
+    return lead[2]!;
+  let result = full;
+  const pipe = result.lastIndexOf(" | ");
+  if (pipe > 0) result = result.slice(0, pipe).trim();
+  for (;;) {
+    const tail = /^(.*\S)\s+[|·•–—-]\s+(.+?)$/.exec(result);
+    if (!tail || !branded(tail[2]!)) break;
+    result = tail[1]!;
+  }
+  return result || full;
+}
+
+/** The path of the page a profile points at, when it is on this website. */
+function profilePath(profile: Profile, origin: string): string | undefined {
+  if (!profile.url) return undefined;
+  try {
+    const url = new URL(profile.url);
+    return url.origin === origin ? normalizePath(url.pathname) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The parents of a path that are published pages, outermost first. */
+function parentRoutes(
+  path: string,
+  routes: readonly PublishedRoute[],
+): PublishedRoute[] {
+  return path
+    .split("/")
+    .filter(Boolean)
+    .slice(0, -1)
+    .map((_, i, segments) => "/" + segments.slice(0, i + 1).join("/"))
+    .map((parent) => routes.find((route) => route.path === parent))
+    .filter((route) => route !== undefined);
+}
+
+/**
+ * Everything a page's metadata takes from other published pages: the names of
+ * its parents (breadcrumbs) and which of its translations exist.
+ */
+export function pageDependencies(
+  path: string,
+  routes: readonly PublishedRoute[],
+  options: SiteOptions,
+): string {
+  const group =
+    options.translations?.find((entries) =>
+      entries.some((entry) => entry.path === path),
+    ) ?? [];
+  return JSON.stringify([
+    parentRoutes(path, routes).map((route) => [route.path, route.title]),
+    group
+      .filter((entry) => routes.some((route) => route.path === entry.path))
+      .map((entry) => entry.path),
+  ]);
+}
+
 function optionsFor(options: SiteOptions, path: string): PageOptions {
   return options.pages?.[path] ?? {};
 }
-function schemaTypes(node: JsonObject): string[] {
+export function schemaTypes(node: JsonObject): string[] {
   const value = node["@type"];
   return typeof value === "string"
     ? [value]
@@ -326,20 +425,140 @@ export function enrichPage(
       "Configured publisher profile does not exist.",
       "Configure the real publishing person or organization.",
     );
-  const profileNode = (profile: (typeof profiles)[number]): JsonObject => ({
-    "@type": profile.type,
-    "@id": origin + "/#profile-" + profile.id,
-    name: profile.name,
-    ...(profile.url ? { url: profile.url } : {}),
-    ...(profile.sameAs?.length ? { sameAs: profile.sameAs } : {}),
-    ...(profile.image ? { image: profile.image } : {}),
-  });
-  const authors = (authored.authors ?? [])
-    .map((id) => profiles.find((profile) => profile.id === id))
-    .filter(
-      (profile): profile is (typeof profiles)[number] => profile !== undefined,
+  const articleType =
+    authored.articleType ??
+    (context.kind === "entry" &&
+    (!options.articleTables ||
+      options.articleTables.includes(context.tableSlug ?? ""))
+      ? "Article"
+      : "none");
+  const profileId = (profile: Profile) => origin + "/#profile-" + profile.id;
+  // The local business on a page is usually the publisher itself. Described
+  // twice, search engines see two businesses, so it becomes one entry.
+  const ownBusiness =
+    publisher?.type === "Organization"
+      ? (authored.schemas ?? []).find(
+          (schema) =>
+            schema.type === "LocalBusiness" &&
+            wordsOf(schema.name) === wordsOf(publisher.name) &&
+            hasFact(schema.name) &&
+            hasFact(schema.address),
+        )
+      : undefined;
+  /**
+   * Contact and company details belong on the one page that describes the
+   * business, and only as far as a visitor can read them there.
+   */
+  const businessDetails = (profile: Profile): JsonObject => {
+    const page = visibleText(parsed.body).toLowerCase();
+    const shown = (value: string) =>
+      page.includes(value.replace(/\s+/g, " ").trim().toLowerCase());
+    const digits = (value: string) => value.replace(/\D/g, "");
+    const missing: string[] = [];
+    const details: JsonObject = {};
+    if (profile.legalName) {
+      if (shown(profile.legalName)) details.legalName = profile.legalName;
+      else missing.push("legal name");
+    }
+    if (profile.vatID) {
+      if (shown(profile.vatID)) details.vatID = profile.vatID;
+      else missing.push("VAT number");
+    }
+    if (profile.telephone) {
+      // "+353 1 234 5678" and "01 234 5678" are the same number.
+      if (digits(page).includes(digits(profile.telephone).slice(-7)))
+        details.telephone = profile.telephone;
+      else missing.push("telephone");
+    }
+    const { street, locality, region, postalCode, country } =
+      profile.address ?? {};
+    const lines = street
+      ?.split(/\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const parts = [...(lines ?? []), locality, postalCode].filter(
+      (part) => part !== undefined,
     );
-  for (const id of authored.authors ?? [])
+    if (parts.length) {
+      if (parts.every(shown))
+        details.address = {
+          "@type": "PostalAddress",
+          ...(lines?.length ? { streetAddress: lines.join(", ") } : {}),
+          ...(locality ? { addressLocality: locality } : {}),
+          ...(region ? { addressRegion: region } : {}),
+          ...(postalCode ? { postalCode } : {}),
+          ...(country ? { addressCountry: country } : {}),
+        };
+      else missing.push("address");
+    }
+    if (missing.length)
+      finding(
+        "business.details-not-visible",
+        "warning",
+        `Business details are configured but not shown on this page: ${missing.join(", ")}.`,
+        "Show them on the page (the footer counts) or clear them in Setup → Business & authors. They are left out of the structured data until then.",
+      );
+    return details;
+  };
+  const profileNode = (profile: Profile): JsonObject => {
+    const employer =
+      profile.type === "Person"
+        ? profiles.find(
+            (item) =>
+              item.id === profile.worksFor && item.type === "Organization",
+          )
+        : undefined;
+    const business =
+      profile === publisher && ownBusiness?.type === "LocalBusiness"
+        ? ownBusiness
+        : undefined;
+    const image = profile.image ?? business?.image;
+    return {
+      "@type": business ? ["Organization", "LocalBusiness"] : profile.type,
+      "@id": profileId(profile),
+      name: profile.name,
+      ...(profile.url ? { url: profile.url } : {}),
+      ...(profile.sameAs?.length ? { sameAs: profile.sameAs } : {}),
+      ...(image ? { image } : {}),
+      ...(profile.type === "Organization" && profile.image
+        ? { logo: { "@type": "ImageObject", url: profile.image } }
+        : {}),
+      ...(profile.description ? { description: profile.description } : {}),
+      ...(profile.type === "Person" && profile.jobTitle
+        ? { jobTitle: profile.jobTitle }
+        : {}),
+      ...(employer
+        ? {
+            worksFor: {
+              "@type": "Organization",
+              "@id": profileId(employer),
+              name: employer.name,
+            },
+          }
+        : {}),
+      ...(business
+        ? {
+            address: business.address,
+            ...(business.telephone ? { telephone: business.telephone } : {}),
+            ...(business.priceRange ? { priceRange: business.priceRange } : {}),
+          }
+        : {}),
+      ...(profile.type === "Organization" &&
+      (business || profilePath(profile, origin) === context.path)
+        ? businessDetails(profile)
+        : {}),
+    };
+  };
+  // An article without its own authors has the site's default one.
+  const authorIds = authored.authors?.length
+    ? authored.authors
+    : articleType !== "none" && options.defaultAuthor
+      ? [options.defaultAuthor]
+      : [];
+  const authors = authorIds
+    .map((id) => profiles.find((profile) => profile.id === id))
+    .filter((profile) => profile !== undefined);
+  for (const id of authorIds)
     if (!profiles.some((profile) => profile.id === id))
       finding(
         "author.missing-profile",
@@ -355,6 +574,12 @@ export function enrichPage(
       `${author.name} is configured but absent from visible article content.`,
       "Add the real byline to the published article; author schema is omitted until it is visible.",
     );
+  /** The profile this page is about: a team member's page, or the home page. */
+  const subject = profiles.find(
+    (profile) =>
+      profilePath(profile, origin) === context.path &&
+      (profile === publisher || hasFact(profile.name)),
+  );
   const graph: JsonObject[] = [];
   const consumed = new Set<JsonObject>();
   const add = (node: JsonObject) => {
@@ -367,6 +592,7 @@ export function enrichPage(
           (type) =>
             [
               "WebPage",
+              "ProfilePage",
               "WebSite",
               "BreadcrumbList",
               "FAQPage",
@@ -393,28 +619,27 @@ export function enrichPage(
     name: siteName,
     inLanguage: language,
     ...(publisher
-      ? { publisher: { "@id": origin + "/#profile-" + publisher.id } }
+      ? { publisher: { "@id": profileId(publisher) } }
       : {}),
   });
+  const siteNames = [siteName, ...(publisher ? [publisher.name] : [])];
   const crumbs = authored.breadcrumbs?.length
     ? authored.breadcrumbs
     : [
         { name: "Home", path: "/" },
-        ...context.path
-          .split("/")
-          .filter(Boolean)
-          .slice(0, -1)
-          .map((_, i, segments) => ({
-            path: "/" + segments.slice(0, i + 1).join("/"),
-            name:
-              knownRoutes.find(
-                (route) =>
-                  route.path === "/" + segments.slice(0, i + 1).join("/"),
-              )?.title ?? "",
+        ...parentRoutes(context.path, knownRoutes)
+          .map((route) => ({
+            path: route.path,
+            name: cleanTitle(route.title, siteNames),
           }))
           .filter((crumb) => crumb.name),
         ...(context.path !== "/"
-          ? [{ name: context.title || title, path: context.path }]
+          ? [
+              {
+                name: cleanTitle(context.title || title, siteNames),
+                path: context.path,
+              },
+            ]
           : []),
       ];
   add({
@@ -428,7 +653,8 @@ export function enrichPage(
     })),
   });
   add({
-    "@type": "WebPage",
+    "@type":
+      subject?.type === "Person" ? ["WebPage", "ProfilePage"] : "WebPage",
     "@id": pageId,
     url: canonical,
     name: title,
@@ -436,6 +662,13 @@ export function enrichPage(
     inLanguage: language,
     isPartOf: { "@id": websiteId },
     breadcrumb: { "@id": breadcrumbId },
+    ...(subject
+      ? {
+          [subject.type === "Person" ? "mainEntity" : "about"]: {
+            "@id": profileId(subject),
+          },
+        }
+      : {}),
     ...(image
       ? {
           primaryImageOfPage: {
@@ -445,21 +678,23 @@ export function enrichPage(
         }
       : {}),
   });
-  for (const profile of [...visibleAuthors, ...(publisher ? [publisher] : [])])
+  for (const profile of new Set([
+    ...visibleAuthors,
+    ...(subject ? [subject] : []),
+    ...(publisher ? [publisher] : []),
+  ]))
     add(profileNode(profile));
-  const articleType =
-    authored.articleType ??
-    (context.kind === "entry" &&
-    (!options.articleTables ||
-      options.articleTables.includes(context.tableSlug ?? ""))
-      ? "Article"
-      : "none");
+  const heading = contentElements(parsed.main, "h1");
   if (articleType !== "none") {
     add({
       "@type": articleType,
       "@id": canonical + "#article",
       mainEntityOfPage: { "@id": pageId },
-      headline: title,
+      // The heading readers see is the article's title; the page title often
+      // ends in the site name.
+      headline:
+        (heading.length === 1 && compactText(heading[0]!)) ||
+        cleanTitle(title, siteNames),
       description,
       inLanguage: language,
       ...(datePublished ? { datePublished } : {}),
@@ -468,12 +703,12 @@ export function enrichPage(
       ...(visibleAuthors.length
         ? {
             author: visibleAuthors.map((author) => ({
-              "@id": origin + "/#profile-" + author.id,
+              "@id": profileId(author),
             })),
           }
         : {}),
       ...(publisher
-        ? { publisher: { "@id": origin + "/#profile-" + publisher.id } }
+        ? { publisher: { "@id": profileId(publisher) } }
         : {}),
     });
     if (
@@ -510,6 +745,7 @@ export function enrichPage(
       })),
     });
   for (const schema of authored.schemas ?? []) {
+    if (schema === ownBusiness) continue; // Part of the publisher's entry.
     if (!hasFact(schema.name)) {
       finding(
         "schema.not-visible",
@@ -867,6 +1103,8 @@ export async function fingerprint(value: unknown): Promise<string> {
   ).join("");
 }
 
+const FRONT_MATTER = /^---\n[\s\S]*?\n---\n\n/;
+
 export async function generateDocument(
   document: PublishedDocument,
   origin: string,
@@ -902,7 +1140,16 @@ export async function generateDocument(
     publisher: options.publisher,
     translations: options.translations,
   });
-  if (previous?.contentHash === contentHash)
+  // The modified date is about the words on the page. Settings, structured
+  // data and plugin updates change the hash but are not a new edit.
+  if (
+    previous &&
+    (previous.contentHash === contentHash ||
+      (!options.pages?.[page.path]?.dateModified &&
+        previous.title === page.title &&
+        previous.description === page.description &&
+        previous.markdown.replace(FRONT_MATTER, "") === page.markdown))
+  )
     page.dateModified = previous.dateModified;
   if (previous && !options.pages?.[page.path]?.datePublished)
     page.datePublished = previous.datePublished;
@@ -935,6 +1182,7 @@ export async function generateDocument(
       revision: document.route.revision,
       configuration,
       contentHash,
+      dependencies: pageDependencies(page.path, knownRoutes, options),
     },
     html,
   };

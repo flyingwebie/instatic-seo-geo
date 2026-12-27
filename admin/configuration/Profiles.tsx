@@ -6,14 +6,129 @@ import {
   Select,
   Stack,
   Text,
+  Textarea,
 } from "@instatic/host-ui";
+import type { Profile } from "../../src/config";
 import { LinesField } from "./Fields";
 import {
   optionalText,
+  patchAddress,
   patchValues,
   removeProfile,
   type FormProps,
 } from "./model";
+
+type DetailProps = {
+  profile: Profile;
+  update: (patch: Partial<Profile>) => void;
+  disabled: boolean;
+};
+
+function PersonDetails({
+  profile,
+  update,
+  disabled,
+  organisations,
+}: DetailProps & { organisations: readonly Profile[] }) {
+  return (
+    <>
+      <Input
+        label="Job title (optional)"
+        placeholder="Founder"
+        value={profile.jobTitle ?? ""}
+        onChange={(jobTitle) => update({ jobTitle: optionalText(jobTitle) })}
+        disabled={disabled}
+      />
+      <Select
+        label="Works for (optional)"
+        value={profile.worksFor ?? ""}
+        options={[
+          { value: "", label: "Not set" },
+          ...organisations.map((item) => ({
+            value: item.id,
+            label: item.name || "Unnamed profile",
+          })),
+        ]}
+        onChange={(worksFor) => update({ worksFor: worksFor || undefined })}
+        disabled={disabled}
+      />
+    </>
+  );
+}
+
+function BusinessDetails({ profile, update, disabled }: DetailProps) {
+  const address = (patch: NonNullable<Profile["address"]>) =>
+    update({ address: patchAddress(profile.address, patch) });
+  return (
+    <>
+      <Heading level={4}>Company details</Heading>
+      <Text>
+        Used on the page at the business URL above. Only details visitors can
+        also read on that page are published; the footer counts.
+      </Text>
+      <Input
+        label="Legal name (optional)"
+        placeholder="Example Publishing Limited"
+        value={profile.legalName ?? ""}
+        onChange={(legalName) => update({ legalName: optionalText(legalName) })}
+        disabled={disabled}
+      />
+      <Input
+        label="VAT number (optional)"
+        placeholder="IE1234567A"
+        value={profile.vatID ?? ""}
+        onChange={(vatID) => update({ vatID: optionalText(vatID) })}
+        disabled={disabled}
+      />
+      <Input
+        label="Telephone (optional)"
+        placeholder="+353 21 123 4567"
+        value={profile.telephone ?? ""}
+        onChange={(telephone) => update({ telephone: optionalText(telephone) })}
+        disabled={disabled}
+      />
+      <Textarea
+        label="Street address (optional)"
+        placeholder={"Unit 2\n14 Main Street"}
+        rows={2}
+        value={profile.address?.street ?? ""}
+        onChange={(street) => address({ street: optionalText(street) })}
+        disabled={disabled}
+      />
+      <Input
+        label="Town or city (optional)"
+        placeholder="Cork"
+        value={profile.address?.locality ?? ""}
+        onChange={(locality) => address({ locality: optionalText(locality) })}
+        disabled={disabled}
+      />
+      <Input
+        label="County or region (optional)"
+        placeholder="County Cork"
+        value={profile.address?.region ?? ""}
+        onChange={(region) => address({ region: optionalText(region) })}
+        disabled={disabled}
+      />
+      <Input
+        label="Postcode (optional)"
+        placeholder="T12 X70A"
+        value={profile.address?.postalCode ?? ""}
+        onChange={(postalCode) => address({ postalCode: optionalText(postalCode) })}
+        disabled={disabled}
+      />
+      <Input
+        label="Country code (optional)"
+        description="Two letters, for example IE, GB or IT."
+        placeholder="IE"
+        value={profile.address?.country ?? ""}
+        onChange={(country) =>
+          address({ country: optionalText(country.trim().toUpperCase()) })
+        }
+        disabled={disabled}
+      />
+    </>
+  );
+}
 
 export function Profiles({ value, onChange, disabled }: FormProps) {
   const profiles = value.profiles ?? [];
@@ -38,6 +153,24 @@ export function Profiles({ value, onChange, disabled }: FormProps) {
         ]}
         onChange={(publisher) =>
           onChange(patchValues(value, { publisher: publisher || undefined }))
+        }
+      />
+      <Select
+        label="Default article author"
+        description="Used for every article that has no authors of its own in Pages. The name still has to appear on the article."
+        value={value.defaultAuthor ?? ""}
+        disabled={disabled}
+        options={[
+          { value: "", label: "No default author" },
+          ...profiles.map((profile) => ({
+            value: profile.id,
+            label: profile.name || "Unnamed profile",
+          })),
+        ]}
+        onChange={(defaultAuthor) =>
+          onChange(
+            patchValues(value, { defaultAuthor: defaultAuthor || undefined }),
+          )
         }
       />
       {profiles.map((profile, index) => {
@@ -96,6 +229,32 @@ export function Profiles({ value, onChange, disabled }: FormProps) {
                 onChange={(sameAs) => update({ sameAs })}
                 disabled={disabled}
               />
+              <Textarea
+                label="Short description (optional)"
+                placeholder="One or two sentences that say who this is and what they do."
+                rows={2}
+                value={profile.description ?? ""}
+                onChange={(description) =>
+                  update({ description: optionalText(description) })
+                }
+                disabled={disabled}
+              />
+              {profile.type === "Person" ? (
+                <PersonDetails
+                  profile={profile}
+                  update={update}
+                  disabled={disabled}
+                  organisations={profiles.filter(
+                    (item) => item.type === "Organization",
+                  )}
+                />
+              ) : (
+                <BusinessDetails
+                  profile={profile}
+                  update={update}
+                  disabled={disabled}
+                />
+              )}
               <Button
                 variant="secondary"
                 disabled={disabled}

@@ -3,6 +3,16 @@ import { Value } from "@sinclair/typebox/value";
 
 const Text = Type.String({ maxLength: 10000 });
 const HttpUrl = Type.String({ pattern: "^https?://", maxLength: 2048 });
+const AddressSchema = Type.Object(
+  {
+    street: Type.Optional(Text),
+    locality: Type.Optional(Text),
+    region: Type.Optional(Text),
+    postalCode: Type.Optional(Text),
+    country: Type.Optional(Type.String({ pattern: "^[A-Z]{2}$" })),
+  },
+  { additionalProperties: false },
+);
 const ProfileSchema = Type.Object(
   {
     id: Type.String({ pattern: "^[a-zA-Z0-9_-]+$" }),
@@ -11,9 +21,20 @@ const ProfileSchema = Type.Object(
     url: Type.Optional(HttpUrl),
     image: Type.Optional(HttpUrl),
     sameAs: Type.Optional(Type.Array(HttpUrl)),
+    description: Type.Optional(Text),
+    /** People only. */
+    jobTitle: Type.Optional(Text),
+    /** People only: the profile ID of the organisation they work for. */
+    worksFor: Type.Optional(Type.String()),
+    /** Organisations only, like everything below. */
+    legalName: Type.Optional(Text),
+    telephone: Type.Optional(Text),
+    vatID: Type.Optional(Text),
+    address: Type.Optional(AddressSchema),
   },
   { additionalProperties: false },
 );
+export type Profile = Static<typeof ProfileSchema>;
 export const SpecializedSchema = Type.Union([
   Type.Object(
     {
@@ -127,6 +148,8 @@ export const SiteOptionsSchema = Type.Object(
     pages: Type.Optional(Type.Record(Type.String(), PageOptionsSchema)),
     profiles: Type.Optional(Type.Array(ProfileSchema)),
     publisher: Type.Optional(Type.String()),
+    /** Author profile for articles that do not name their own. */
+    defaultAuthor: Type.Optional(Type.String()),
     translations: Type.Optional(
       Type.Array(
         Type.Array(
@@ -221,6 +244,7 @@ export function validate<T extends TSchema>(
         "Enter a decimal price without a currency symbol, for example 249.00",
       currency: "Enter a three-letter uppercase currency code, for example EUR",
       duration: "Enter an ISO duration, for example PT3M20S",
+      country: "Enter a two-letter country code in capitals, for example IE",
       id: "Use letters, digits, underscores or hyphens for an advanced profile ID",
     };
     throw new ConfigurationError(
