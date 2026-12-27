@@ -455,6 +455,7 @@ export default definePluginAdminApp(function SeoGeo() {
         </TabPanel>
         <TabPanel value="performance">
           <Performance
+            siteUrl={savedSiteUrl}
             provider={provider}
             onProvider={setProvider}
             report={reports[provider]}

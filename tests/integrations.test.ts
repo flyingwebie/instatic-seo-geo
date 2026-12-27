@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { complete, document, fakeHost, origin } from "./fixtures";
-import { submitIndexNow, visibilityReport } from "../src/integrations";
+import { byPage, submitIndexNow, visibilityReport } from "../src/integrations";
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
 function mockFetch(
   handler: (
@@ -293,4 +293,33 @@ describe("Google AI answers", () => {
     await created.service.saveReport(older);
     expect((await created.service.lastReport("google"))?.ai).toBeUndefined();
   });
+});
+
+test("Page lists add up the addresses of one page and keep other hosts apart", () => {
+  const row = (page: string, impressions: number, position: number) => ({
+    page,
+    clicks: 1,
+    impressions,
+    ctr: 0,
+    position,
+  });
+  const pages = byPage(
+    [
+      row("https://example.com/", 30, 2),
+      row("https://www.example.com/?utm_source=GoogleBusiness", 10, 6),
+      row("https://example.com/about", 4, 1),
+      row("https://example.com/about/", 6, 1),
+      row("https://shop.example.com/", 5, 1),
+    ],
+    "https://www.example.com",
+  );
+  expect(pages.map((page) => [page.label, page.impressions])).toEqual([
+    ["/", 40],
+    ["/about", 10],
+    ["shop.example.com/", 5],
+  ]);
+  expect(pages[0]).toMatchObject({ clicks: 2, ctr: 0.05, position: 3 });
+  expect(byPage([{ page: "/x", clicks: 0, impressions: 1, ctr: 0 }], "")).toMatchObject([
+    { label: "/x", impressions: 1 },
+  ]);
 });

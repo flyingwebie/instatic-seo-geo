@@ -10,6 +10,7 @@ import {
   Text,
 } from "@instatic/host-ui";
 import {
+  byPage,
   totals,
   type AiAnswers,
   type Metrics,
@@ -35,14 +36,10 @@ const isoDaysAgo = (days: number) =>
 // Search Console data usually lags by two to three days.
 const LAG = 3;
 
-function group(
-  rows: VisibilityReport["rows"],
-  key: "query" | "page",
-): Array<Metrics & { label: string }> {
+function byQuery(rows: VisibilityReport["rows"]): Array<Metrics & { label: string }> {
   const groups = new Map<string, Metrics[]>();
   for (const row of rows) {
-    const label = row[key];
-    if (label) groups.set(label, [...(groups.get(label) ?? []), row]);
+    if (row.query) groups.set(row.query, [...(groups.get(row.query) ?? []), row]);
   }
   return [...groups.entries()].map(([label, items]) => ({
     label,
@@ -50,16 +47,8 @@ function group(
   }));
 }
 
-const shortPage = (url: string) => {
-  try {
-    return new URL(url).pathname || "/";
-  } catch {
-    return url;
-  }
-};
-
 /** Clicks and impressions from Google's AI Overviews and AI Mode. */
-function GoogleAiAnswers({ ai }: { ai: AiAnswers | undefined }) {
+function GoogleAiAnswers({ ai, siteUrl }: { ai: AiAnswers | undefined; siteUrl: string }) {
   const empty = !!ai && !ai.error && !ai.daily.length && !ai.pages.length;
   return (
     <Section
@@ -108,11 +97,11 @@ function GoogleAiAnswers({ ai }: { ai: AiAnswers | undefined }) {
           <Heading level={4}>Pages shown most in AI answers</Heading>
           <BarList
             tint="var(--accent-2)"
-            items={[...ai.pages]
+            items={byPage(ai.pages, siteUrl)
               .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks)
               .slice(0, 10)
               .map((row) => ({
-                label: shortPage(row.page),
+                label: row.label,
                 value: row.impressions,
                 detail: `${formatNumber(row.clicks)} ${row.clicks === 1 ? "click" : "clicks"}`,
               }))}
@@ -125,6 +114,7 @@ function GoogleAiAnswers({ ai }: { ai: AiAnswers | undefined }) {
 }
 
 export function Performance(props: {
+  siteUrl: string;
   provider: Provider;
   onProvider: (provider: Provider) => void;
   report: VisibilityReport | null;
@@ -150,8 +140,8 @@ export function Performance(props: {
     ? totals(report.daily?.length ? report.daily : report.rows)
     : undefined;
   const previous = report?.previous;
-  const queries = report ? group(report.rows, "query") : [];
-  const pages = report ? group(report.rows, "page") : [];
+  const queries = report ? byQuery(report.rows) : [];
+  const pages = report ? byPage(report.rows, props.siteUrl) : [];
   // Quick wins: seen often, ranking on page 1–2 but rarely clicked.
   const medianCtr = (() => {
     const sorted = queries.map((q) => q.ctr).sort((a, b) => a - b);
@@ -311,7 +301,7 @@ export function Performance(props: {
             />
           </Section>
 
-          {report.provider === "google" && <GoogleAiAnswers ai={report.ai} />}
+          {report.provider === "google" && <GoogleAiAnswers ai={report.ai} siteUrl={props.siteUrl} />}
 
           <Grid min={340}>
             <Section title="Top search queries" description="By clicks in this period.">
@@ -334,7 +324,7 @@ export function Performance(props: {
                   .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions)
                   .slice(0, 10)
                   .map((p) => ({
-                    label: shortPage(p.label),
+                    label: p.label,
                     value: p.clicks,
                     detail: `${formatPercent(p.ctr)} CTR`,
                   }))}

@@ -25,6 +25,7 @@ This plugin is **unofficial** and independently maintained.
 - When a page joined or left a group of translations, the other pages in the group kept their old language links until they were published again.
 - Automatic redirects that point at each other no longer stop a generation. The ones in the loop are left out and reported; a loop between redirects you saved yourself is still an error.
 - A generation interrupted while it was copying unchanged pages now continues from the last copied page instead of starting the group again.
+- Page lists in Performance count one page once. Its www address, tracking tags and trailing slash used to make separate lines.
 - Charts with very small numbers no longer label two different lines "1".
 
 ### Upgrade note

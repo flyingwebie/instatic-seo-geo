@@ -81,6 +81,44 @@ export function totals(rows: readonly Metrics[]): Metrics {
     position: impressions ? weighted / impressions : 0,
   };
 }
+/**
+ * Search consoles report one page under several addresses: with and without
+ * www, a trailing slash, or tracking tags. Adds those up into one entry per
+ * page, labelled by its path. A page on another host keeps the host in its
+ * label, so a subdomain's home page is not mistaken for the site's own.
+ */
+export function byPage(
+  rows: ReadonlyArray<Omit<Metrics, "position"> & { page?: string; position?: number }>,
+  siteUrl: string,
+): Array<Metrics & { label: string }> {
+  const host = (url: URL) => url.host.replace(/^www\./, "");
+  let own = "";
+  try {
+    own = host(new URL(siteUrl));
+  } catch {
+    // Without a usable site address every label keeps its host.
+  }
+  const groups = new Map<string, Metrics[]>();
+  for (const row of rows) {
+    if (!row.page) continue;
+    let label = row.page;
+    try {
+      const url = new URL(row.page);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+      label = host(url) === own ? path : host(url) + path;
+    } catch {
+      // Not an address: shown as reported.
+    }
+    groups.set(label, [
+      ...(groups.get(label) ?? []),
+      { ...row, position: row.position ?? 0 },
+    ]);
+  }
+  return [...groups.entries()].map(([label, items]) => ({
+    label,
+    ...totals(items),
+  }));
+}
 function byDate(rows: readonly DatedMetrics[]): DatedMetrics[] {
   const groups = new Map<string, DatedMetrics[]>();
   for (const row of rows)
