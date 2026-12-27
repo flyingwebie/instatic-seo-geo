@@ -192,7 +192,13 @@ export function TrendChart({
   const line = points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ");
   const baseline = invert ? pad.top : pad.top + h;
   const area = `${x(0)},${baseline} ${line} ${x(points.length - 1)},${baseline}`;
-  const ticks = [0, 0.5, 1].map((t) => min + t * range);
+  // Counts are rounded in labels, so a middle line at 0.5 or 2.5 would be
+  // labelled with a number it does not stand for. It is left out instead.
+  const middle = min + range / 2;
+  const ticks =
+    format === formatNumber && !Number.isInteger(middle)
+      ? [min, min + range]
+      : [min, middle, min + range];
   const labelIndexes = [
     ...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]),
   ];

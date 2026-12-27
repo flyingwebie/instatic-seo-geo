@@ -64,7 +64,7 @@ Headline numbers with the change since last month, a step-by-step setup checklis
 
 ### Performance: understand your search traffic
 
-Connect your own Google Search Console or Bing Webmaster property and compare clicks, impressions, click-through rate and average position with the previous period. Daily charts, top queries and pages, and a **Quick wins** list of queries you already rank for but rarely get clicked on.
+Connect your own Google Search Console or Bing Webmaster property and compare clicks, impressions, click-through rate and average position with the previous period. Daily charts, top queries and pages, and a **Quick wins** list of queries you already rank for but rarely get clicked on. For Search Console, **Google AI answers** shows how often your pages appeared in AI Overviews and AI Mode.
 
 <p align="center"><img src="docs/images/search-performance.png" alt="Performance tab with search metrics, a daily clicks chart, top queries, top pages and quick wins" width="100%" /></p>
 
@@ -121,7 +121,7 @@ See [the state machines](docs/state-machines.md) for exactly how generation, ser
 | Markdown publishing    | Published pages, articles, and explicitly allowlisted public collection entries               | ✅ Implemented · beta  |
 | XML sitemaps           | Canonical HTML routes, meaningful modification dates, partitioning                            | ✅ Implemented · beta  |
 | SEO metadata           | Titles, descriptions, canonical/robots controls, and social previews                          | ✅ Implemented · beta  |
-| Schema.org             | Site/page identity, publishers, articles, visible FAQs, and breadcrumbs                       | ✅ Implemented · beta  |
+| Schema.org             | Site/page identity, business and author details, articles, visible FAQs, and breadcrumbs      | ✅ Implemented · beta  |
 | Content ZIP export     | Markdown, sitemap files, and a file-to-canonical-URL manifest                                 | ✅ Implemented · beta  |
 | Publication checks     | Indexability preflight and HTML/Markdown/schema consistency                                   | ✅ Implemented · beta  |
 | Redirects and links    | URL-change handling, orphan-page detection, and link suggestions                              | ✅ Implemented · beta  |

@@ -120,8 +120,6 @@ export type LifecycleInput = {
   configured: boolean;
   /** The committed generation, if any. */
   current?: {
-    /** Its exports may be served under the settings saved now. */
-    servable: boolean;
     /** It matches both the published content and every saved setting. */
     fresh: boolean;
     skipped?: readonly Skipped[];
@@ -174,7 +172,9 @@ export function deriveLifecycle(input: LifecycleInput): Lifecycle {
       : "",
     silent,
   };
-  const serving = input.configured && current?.servable ? "exports" : "nothing";
+  // A finished generation answers until the next one replaces it, also while
+  // settings or content are ahead of it. `state` says whether it is behind.
+  const serving = input.configured && current ? "exports" : "nothing";
   if (!input.configured)
     return {
       state: "unconfigured",
@@ -252,7 +252,8 @@ export function deriveLifecycle(input: LifecycleInput): Lifecycle {
     const parts = [
       pages && `${pages} ${pages === 1 ? "page was" : "pages were"} left out of the sitemap and exports`,
       images && `social images could not be created for some pages, which keep their own image`,
-      skipped.length - pages - images && "automatic redirects were reset",
+      skipped.length - pages - images &&
+        "automatic redirects that formed a loop were removed",
     ].filter(Boolean);
     const message = `In the last run ${parts.join("; ")}. See Checks for the reasons.`;
     // A paused schedule must not hide that a page is missing from the sitemap.

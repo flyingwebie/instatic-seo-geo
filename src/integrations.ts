@@ -20,6 +20,22 @@ const MetricsSchema = Type.Object({
   position: Type.Number(),
 });
 export type Metrics = Static<typeof MetricsSchema>;
+/** Google reports no position for its AI answers. */
+const AiMetricsSchema = Type.Omit(MetricsSchema, ["position"]);
+const AiAnswersSchema = Type.Object({
+  totals: AiMetricsSchema,
+  daily: Type.Array(
+    Type.Composite([Type.Object({ date: Type.String() }), AiMetricsSchema]),
+  ),
+  pages: Type.Array(
+    Type.Composite([Type.Object({ page: Type.String() }), AiMetricsSchema]),
+  ),
+  /** Totals of the period before, when Google has data for all of it. */
+  previous: Type.Optional(AiMetricsSchema),
+  /** Why Google returned no AI figures. The rest of the report still stands. */
+  error: Type.Optional(Type.String()),
+});
+export type AiAnswers = Static<typeof AiAnswersSchema>;
 export const VisibilityReportSchema = Type.Object({
   provider: Type.String(),
   fetchedAt: Type.String(),
@@ -44,6 +60,8 @@ export const VisibilityReportSchema = Type.Object({
   ),
   /** Totals for the same number of days immediately before the range. */
   previous: Type.Optional(MetricsSchema),
+  /** Google only: AI Overviews and AI Mode. Absent in reports stored by earlier versions. */
+  ai: Type.Optional(AiAnswersSchema),
 });
 export type VisibilityReport = Static<typeof VisibilityReportSchema>;
 
@@ -62,6 +80,54 @@ export function totals(rows: readonly Metrics[]): Metrics {
     ctr: impressions ? clicks / impressions : 0,
     position: impressions ? weighted / impressions : 0,
   };
+}
+/** Query parameters that say where a visit came from, not which page it is. */
+const TRACKING =
+  /^(utm_.+|gclid|gclsrc|gbraid|wbraid|dclid|fbclid|msclkid|yclid|ttclid|twclid|li_fat_id|igshid|mc_cid|mc_eid|srsltid|_gl|_ga)$/i;
+/**
+ * Search consoles report one page under several addresses: with and without
+ * www, a trailing slash, or tracking tags. Adds those up into one entry per
+ * page, labelled by its path and any other query, which can name a page of its
+ * own (/product?id=1). A page on another host keeps the host in its
+ * label, so a subdomain's home page is not mistaken for the site's own.
+ */
+export function byPage(
+  rows: ReadonlyArray<Omit<Metrics, "position"> & { page?: string; position?: number }>,
+  siteUrl: string,
+): Array<Metrics & { label: string }> {
+  const host = (url: URL) => url.host.replace(/^www\./, "");
+  let own = "";
+  try {
+    own = host(new URL(siteUrl));
+  } catch {
+    // Without a usable site address every label keeps its host.
+  }
+  const groups = new Map<string, Metrics[]>();
+  for (const row of rows) {
+    if (!row.page) continue;
+    let label = row.page;
+    try {
+      const url = new URL(row.page);
+      const query = url.search
+        .slice(1)
+        .split("&")
+        .filter((part) => part && !TRACKING.test(part.split("=")[0]!))
+        .join("&");
+      const path =
+        (url.pathname.replace(/\/+$/, "") || "/") + (query ? "?" + query : "");
+      label = host(url) === own ? path : host(url) + path;
+    } catch {
+      // Not an address: shown as reported.
+    }
+    groups.set(label, [
+      ...(groups.get(label) ?? []),
+      { ...row, position: row.position ?? 0 },
+    ]);
+  }
+  return [...groups.entries()].map(([label, items]) => ({
+    label,
+    ...totals(items),
+  }));
 }
 function byDate(rows: readonly DatedMetrics[]): DatedMetrics[] {
   const groups = new Map<string, DatedMetrics[]>();
@@ -106,6 +172,104 @@ async function checked(response: Response, provider: string) {
     return JSON.parse(text) as unknown;
   } catch {
     throw new Error(`${provider} returned invalid JSON.`);
+  }
+}
+
+const SearchRowsSchema = Type.Object({
+  rows: Type.Optional(
+    Type.Array(
+      Type.Object({
+        keys: Type.Array(Type.String()),
+        clicks: Type.Number(),
+        impressions: Type.Number(),
+        ctr: Type.Number(),
+        position: Type.Optional(Type.Number()),
+      }),
+    ),
+  ),
+});
+type SearchRow = NonNullable<Static<typeof SearchRowsSchema>["rows"]>[number];
+
+/** One Search Console query. */
+async function searchAnalytics(
+  property: string,
+  token: string,
+  body: Record<string, unknown>,
+): Promise<SearchRow[]> {
+  const response = await providerFetch(
+    "https://www.googleapis.com/webmasters/v3/sites/" +
+      encodeURIComponent(property) +
+      "/searchAnalytics/query",
+    {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  return (
+    validate(SearchRowsSchema, await checked(response, "Search Console")).rows ??
+    []
+  );
+}
+const metricsOf = (row: SearchRow): Metrics => ({
+  clicks: row.clicks,
+  impressions: row.impressions,
+  ctr: row.ctr,
+  position: row.position ?? 0,
+});
+const datedRows = (rows: readonly SearchRow[]): DatedMetrics[] =>
+  rows
+    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.keys[0] ?? ""))
+    .map((row) => ({ date: row.keys[0]!, ...metricsOf(row) }));
+
+/** The first day Google has AI answer figures for. */
+const AI_SINCE = "2026-05-18";
+/**
+ * How often pages appear in Google's AI Overviews and AI Mode. Google gives
+ * pages and days, never the question that was asked. An empty answer means
+ * "too little to report" as often as "none".
+ */
+async function aiAnswers(
+  search: (body: Record<string, unknown>) => Promise<SearchRow[]>,
+  startDate: string,
+  endDate: string,
+): Promise<AiAnswers> {
+  const bare = ({ clicks, impressions, ctr }: Metrics) => ({
+    clicks,
+    impressions,
+    ctr,
+  });
+  const none: AiAnswers = { totals: bare(totals([])), daily: [], pages: [] };
+  if (endDate < AI_SINCE) return none;
+  const before = previousStart(startDate, endDate);
+  try {
+    const scope = "generativeAi";
+    const [pages, series] = await Promise.all([
+      search({ startDate, scope, dimensions: ["page"] }),
+      search({ startDate: before, scope, dimensions: ["date"] }),
+    ]);
+    const days = datedRows(series);
+    const daily = days.filter((row) => row.date >= startDate);
+    const earlier = days.filter((row) => row.date < startDate);
+    return {
+      totals: bare(totals(daily)),
+      daily: byDate(daily).map(({ date, ...row }) => ({ date, ...bare(row) })),
+      pages: pages.map((row) => ({
+        page: row.keys[0] ?? "",
+        ...bare(metricsOf(row)),
+      })),
+      ...(earlier.length && before >= AI_SINCE
+        ? { previous: bare(totals(earlier)) }
+        : {}),
+    };
+  } catch (error) {
+    return {
+      ...none,
+      error: error instanceof Error ? error.message : "Unknown error",
+    };
   }
 }
 
@@ -220,6 +384,7 @@ export async function visibilityReport(
   const origin = siteOrigin(api.cms.settings.get("siteUrl") ?? "");
   let rows: Static<typeof VisibilityReportSchema>["rows"];
   let dated: DatedMetrics[];
+  let ai: AiAnswers | undefined;
   if (provider === "google") {
     let token = api.cms.settings.get("googleAccessToken") ?? "";
     const refreshToken = api.cms.settings.get("googleRefreshToken") ?? "";
@@ -262,98 +427,25 @@ export async function visibilityReport(
       throw new Error(
         "Search Console is not connected yet. Open Plugins → SEO, GEO & AIO → Settings and add a Google access token, or a refresh token with its client ID and secret, then fetch again.",
       );
-    const response = await providerFetch(
-      "https://www.googleapis.com/webmasters/v3/sites/" +
-        encodeURIComponent(property) +
-        "/searchAnalytics/query",
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + token,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          startDate,
-          endDate,
-          dimensions: ["page", "query"],
-          rowLimit: 1000,
-          type: "web",
-        }),
-      },
-    );
-    const result = validate(
-      Type.Object({
-        rows: Type.Optional(
-          Type.Array(
-            Type.Object({
-              keys: Type.Array(Type.String()),
-              clicks: Type.Number(),
-              impressions: Type.Number(),
-              ctr: Type.Number(),
-              position: Type.Number(),
-            }),
-          ),
-        ),
+    const search = (body: Record<string, unknown>) =>
+      searchAnalytics(property, token, { endDate, rowLimit: 1000, type: "web", ...body });
+    rows = (await search({ startDate, dimensions: ["page", "query"] })).map(
+      (row) => ({
+        label: row.keys.join(" · "),
+        page: row.keys[0],
+        query: row.keys[1],
+        ...metricsOf(row),
       }),
-      await checked(response, "Search Console"),
     );
-    rows = (result.rows ?? []).map((row) => ({
-      label: row.keys.join(" · "),
-      page: row.keys[0],
-      query: row.keys[1],
-      clicks: row.clicks,
-      impressions: row.impressions,
-      ctr: row.ctr,
-      position: row.position,
-    }));
     // One date-only query covers the range and the period before it, so
     // the dashboard can chart the trend and compare with no extra quota.
-    const series = validate(
-      Type.Object({
-        rows: Type.Optional(
-          Type.Array(
-            Type.Object({
-              keys: Type.Array(Type.String()),
-              clicks: Type.Number(),
-              impressions: Type.Number(),
-              ctr: Type.Number(),
-              position: Type.Number(),
-            }),
-          ),
-        ),
+    dated = datedRows(
+      await search({
+        startDate: previousStart(startDate, endDate),
+        dimensions: ["date"],
       }),
-      await checked(
-        await providerFetch(
-          "https://www.googleapis.com/webmasters/v3/sites/" +
-            encodeURIComponent(property) +
-            "/searchAnalytics/query",
-          {
-            method: "POST",
-            headers: {
-              Authorization: "Bearer " + token,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              startDate: previousStart(startDate, endDate),
-              endDate,
-              dimensions: ["date"],
-              rowLimit: 1000,
-              type: "web",
-            }),
-          },
-        ),
-        "Search Console",
-      ),
     );
-    dated = (series.rows ?? [])
-      .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.keys[0] ?? ""))
-      .map((row) => ({
-        date: row.keys[0]!,
-        clicks: row.clicks,
-        impressions: row.impressions,
-        ctr: row.ctr,
-        position: row.position,
-      }));
+    ai = await aiAnswers(search, startDate, endDate);
   } else {
     const key = api.cms.settings.get("bingApiKey") ?? "";
     if (!key)
@@ -411,9 +503,10 @@ export async function visibilityReport(
     rows,
     daily: byDate(dated.filter((row) => row.date >= startDate)),
     ...(previous.length ? { previous: totals(previous) } : {}),
+    ...(ai ? { ai } : {}),
     limitation:
       provider === "google"
-        ? "Up to 1,000 top page/query rows. Search Console does not return every query. These are web-search metrics, not AI citation counts."
+        ? "Up to 1,000 top page/query rows. Search Console does not return every query. The search figures already include clicks and impressions from Google's AI answers, which are also shown on their own. Other assistants such as ChatGPT are not counted."
         : "Up to 1,000 available query/date rows within the requested range. Bing retention and property access limit coverage; missing data is not a measured zero.",
   };
 }

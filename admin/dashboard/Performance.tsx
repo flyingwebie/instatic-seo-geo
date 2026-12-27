@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Alert,
   Button,
+  Heading,
   Input,
   RangeTabs,
   Select,
@@ -9,7 +10,9 @@ import {
   Text,
 } from "@instatic/host-ui";
 import {
+  byPage,
   totals,
+  type AiAnswers,
   type Metrics,
   type VisibilityReport,
 } from "../../src/integrations";
@@ -33,14 +36,10 @@ const isoDaysAgo = (days: number) =>
 // Search Console data usually lags by two to three days.
 const LAG = 3;
 
-function group(
-  rows: VisibilityReport["rows"],
-  key: "query" | "page",
-): Array<Metrics & { label: string }> {
+function byQuery(rows: VisibilityReport["rows"]): Array<Metrics & { label: string }> {
   const groups = new Map<string, Metrics[]>();
   for (const row of rows) {
-    const label = row[key];
-    if (label) groups.set(label, [...(groups.get(label) ?? []), row]);
+    if (row.query) groups.set(row.query, [...(groups.get(row.query) ?? []), row]);
   }
   return [...groups.entries()].map(([label, items]) => ({
     label,
@@ -48,15 +47,74 @@ function group(
   }));
 }
 
-const shortPage = (url: string) => {
-  try {
-    return new URL(url).pathname || "/";
-  } catch {
-    return url;
-  }
-};
+/** Clicks and impressions from Google's AI Overviews and AI Mode. */
+function GoogleAiAnswers({ ai, siteUrl }: { ai: AiAnswers | undefined; siteUrl: string }) {
+  const empty = !!ai && !ai.error && !ai.daily.length && !ai.pages.length;
+  return (
+    <Section
+      title="Google AI answers"
+      description="How often your pages appear in Google's AI Overviews and AI Mode, and how often people click through to your site. Google does not say which questions were asked. ChatGPT, Claude and other assistants are not included."
+    >
+      {!ai && <Text>Refresh the report to add the figures for Google's AI answers.</Text>}
+      {ai?.error && (
+        <Alert tone="warning" title="Google did not return its AI figures">
+          {ai.error} The rest of the report is not affected.
+        </Alert>
+      )}
+      {empty && (
+        <Text>
+          Google reports nothing for this period. That can mean your pages were not shown, or
+          were shown too rarely to count. Try three months.
+        </Text>
+      )}
+      {ai && !ai.error && !empty && (
+        <Stack gap={16}>
+          <Grid min={190}>
+            <Tile
+              label="Times shown"
+              value={formatNumber(ai.totals.impressions)}
+              delta={change(ai.totals.impressions, ai.previous?.impressions)}
+              sub={ai.previous ? `vs ${formatNumber(ai.previous.impressions)} the period before` : undefined}
+            />
+            <Tile
+              label="Clicks"
+              value={formatNumber(ai.totals.clicks)}
+              delta={change(ai.totals.clicks, ai.previous?.clicks)}
+              sub={ai.previous ? `vs ${formatNumber(ai.previous.clicks)}` : undefined}
+            />
+            <Tile
+              label="Click-through rate"
+              value={formatPercent(ai.totals.ctr)}
+              delta={change(ai.totals.ctr, ai.previous?.ctr)}
+              sub={ai.previous ? `vs ${formatPercent(ai.previous.ctr)}` : undefined}
+            />
+          </Grid>
+          <TrendChart
+            label="Times shown in AI answers"
+            tint="var(--accent-2)"
+            points={ai.daily.map((row) => ({ date: row.date, value: row.impressions }))}
+          />
+          <Heading level={4}>Pages shown most in AI answers</Heading>
+          <BarList
+            tint="var(--accent-2)"
+            items={byPage(ai.pages, siteUrl)
+              .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks)
+              .slice(0, 10)
+              .map((row) => ({
+                label: row.label,
+                value: row.impressions,
+                detail: `${formatNumber(row.clicks)} ${row.clicks === 1 ? "click" : "clicks"}`,
+              }))}
+            empty="Google did not name the pages for this period."
+          />
+        </Stack>
+      )}
+    </Section>
+  );
+}
 
 export function Performance(props: {
+  siteUrl: string;
   provider: Provider;
   onProvider: (provider: Provider) => void;
   report: VisibilityReport | null;
@@ -82,8 +140,8 @@ export function Performance(props: {
     ? totals(report.daily?.length ? report.daily : report.rows)
     : undefined;
   const previous = report?.previous;
-  const queries = report ? group(report.rows, "query") : [];
-  const pages = report ? group(report.rows, "page") : [];
+  const queries = report ? byQuery(report.rows) : [];
+  const pages = report ? byPage(report.rows, props.siteUrl) : [];
   // Quick wins: seen often, ranking on page 1–2 but rarely clicked.
   const medianCtr = (() => {
     const sorted = queries.map((q) => q.ctr).sort((a, b) => a - b);
@@ -112,7 +170,7 @@ export function Performance(props: {
     <Stack gap={16}>
       <Section
         title="Search performance"
-        description="Clicks and impressions from your own verified Search Console or Bing Webmaster property. Add credentials in the plugin's Settings panel. AI citations are not included in these numbers."
+        description="Clicks and impressions from your own verified Search Console or Bing Webmaster property. Add credentials in the plugin's Settings panel."
       >
         <Grid min={220}>
           <Select
@@ -243,6 +301,8 @@ export function Performance(props: {
             />
           </Section>
 
+          {report.provider === "google" && <GoogleAiAnswers ai={report.ai} siteUrl={props.siteUrl} />}
+
           <Grid min={340}>
             <Section title="Top search queries" description="By clicks in this period.">
               <BarList
@@ -264,7 +324,7 @@ export function Performance(props: {
                   .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions)
                   .slice(0, 10)
                   .map((p) => ({
-                    label: shortPage(p.label),
+                    label: p.label,
                     value: p.clicks,
                     detail: `${formatPercent(p.ctr)} CTR`,
                   }))}

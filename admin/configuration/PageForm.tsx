@@ -46,6 +46,9 @@ export function PageForm({
     onChange(patchValues(value, patch));
   const faqs = value.faqs ?? [],
     crumbs = value.breadcrumbs ?? [];
+  const defaultAuthor = options.profiles?.find(
+    (profile) => profile.id === options.defaultAuthor,
+  );
   return (
     <Stack gap={16}>
       <Switch
@@ -208,6 +211,8 @@ export function PageForm({
       <Text>
         Select the authors whose bylines appear on this page. Add profiles in
         Business & authors first.
+        {defaultAuthor &&
+          ` With nobody selected, an article has the default author, ${defaultAuthor.name || "Unnamed profile"}.`}
       </Text>
       {(options.profiles ?? []).map((profile) => (
         <Checkbox

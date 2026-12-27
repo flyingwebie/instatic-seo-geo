@@ -1,6 +1,6 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { complete, document, fakeHost, origin } from "./fixtures";
-import { submitIndexNow, visibilityReport } from "../src/integrations";
+import { byPage, submitIndexNow, visibilityReport } from "../src/integrations";
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
 function mockFetch(
   handler: (
@@ -71,7 +71,7 @@ test("Google reports validate real-shaped rows and never expose credentials", as
   });
   expect(report.rows[0]?.clicks).toBe(5);
   expect(report.rows[0]?.query).toBe("example query");
-  expect(report.limitation).toContain("not AI citation counts");
+  expect(report.limitation).toContain("ChatGPT are not counted");
   expect(JSON.stringify(report)).not.toContain("FAKE_SECRET_TOKEN");
   fetchSpy.mockRestore();
   fetchSpy = mockFetch(
@@ -211,4 +211,123 @@ test("Google reports include a daily series and the previous period totals", asy
   expect(JSON.parse(bodies[1]!).startDate).toBe("2026-08-30");
   expect(report.daily?.map((row) => row.date)).toEqual(["2026-09-01", "2026-09-02"]);
   expect(report.previous?.clicks).toBe(4);
+});
+
+describe("Google AI answers", () => {
+  type Body = { startDate: string; endDate: string; type: string; scope?: string; dimensions: string[] };
+  const request = { provider: "google" as const, startDate: "2026-09-08", endDate: "2026-09-14" };
+  const host = () => {
+    const created = fakeHost();
+    created.values.googleAccessToken = "FAKE_SECRET_TOKEN";
+    return created;
+  };
+  /** Answers the ordinary search queries with nothing and the AI ones with `reply`. */
+  const answer = (reply: (body: Body) => Response, seen: Body[] = []) =>
+    mockFetch(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Body;
+      seen.push(body);
+      return body.scope ? reply(body) : Response.json({ rows: [] });
+    });
+
+  test("are asked for separately, by page and by day, and need no average position", async () => {
+    const seen: Body[] = [];
+    fetchSpy = answer(
+      (body) =>
+        Response.json({
+          rows:
+            body.dimensions[0] === "page"
+              ? [{ keys: [origin + "/services"], clicks: 1, impressions: 40, ctr: 0.025 }]
+              : [
+                  { keys: ["2026-09-02"], clicks: 0, impressions: 10, ctr: 0 },
+                  { keys: ["2026-09-08"], clicks: 1, impressions: 10, ctr: 0.1 },
+                  { keys: ["2026-09-09"], clicks: 0, impressions: 30, ctr: 0 },
+                ],
+        }),
+      seen,
+    );
+    const report = await visibilityReport(host().api, request);
+    expect(seen.filter((body) => body.scope)).toEqual([
+      expect.objectContaining({ scope: "generativeAi", type: "web", startDate: "2026-09-08", dimensions: ["page"] }),
+      expect.objectContaining({ scope: "generativeAi", type: "web", startDate: "2026-09-01", dimensions: ["date"] }),
+    ]);
+    expect(report.ai).toEqual({
+      totals: { clicks: 1, impressions: 40, ctr: 0.025 },
+      previous: { clicks: 0, impressions: 10, ctr: 0 },
+      daily: [
+        { date: "2026-09-08", clicks: 1, impressions: 10, ctr: 0.1 },
+        { date: "2026-09-09", clicks: 0, impressions: 30, ctr: 0 },
+      ],
+      pages: [{ page: origin + "/services", clicks: 1, impressions: 40, ctr: 0.025 }],
+    });
+  });
+  test("a refusal is noted without losing the search report", async () => {
+    fetchSpy = answer(() => new Response("FAKE_SECRET_TOKEN", { status: 400 }));
+    const report = await visibilityReport(host().api, request);
+    expect(report.rows).toEqual([]);
+    expect(report.ai?.error).toContain("HTTP 400");
+    expect(JSON.stringify(report)).not.toContain("FAKE_SECRET_TOKEN");
+  });
+  test("are not compared with a period Google has no AI figures for, nor asked for before they existed", async () => {
+    const seen: Body[] = [];
+    fetchSpy = answer(
+      (body) =>
+        Response.json({
+          rows: body.dimensions[0] === "page" ? [] : [{ keys: ["2026-05-18"], clicks: 0, impressions: 5, ctr: 0 }],
+        }),
+      seen,
+    );
+    const recent = await visibilityReport(host().api, { ...request, startDate: "2026-05-19", endDate: "2026-05-25" });
+    expect(recent.ai?.previous).toBeUndefined();
+    seen.length = 0;
+    const early = await visibilityReport(host().api, { ...request, startDate: "2026-04-01", endDate: "2026-04-30" });
+    expect(seen.some((body) => body.scope)).toBe(false);
+    expect(early.ai?.pages).toEqual([]);
+  });
+  test("are part of the saved report, and reports saved by earlier versions still load", async () => {
+    const created = host();
+    fetchSpy = answer(() => Response.json({}));
+    const report = await visibilityReport(created.api, request);
+    await created.service.saveReport(report);
+    expect((await created.service.lastReport("google"))?.ai?.daily).toEqual([]);
+    const { ai: _ai, ...older } = report;
+    await created.service.saveReport(older);
+    expect((await created.service.lastReport("google"))?.ai).toBeUndefined();
+  });
+});
+
+test("Page lists add up the addresses of one page and keep other hosts apart", () => {
+  const row = (page: string, impressions: number, position: number) => ({
+    page,
+    clicks: 1,
+    impressions,
+    ctr: 0,
+    position,
+  });
+  const pages = byPage(
+    [
+      row("https://example.com/", 30, 2),
+      row("https://www.example.com/?utm_source=GoogleBusiness", 10, 6),
+      row("https://example.com/about", 4, 1),
+      row("https://example.com/about/", 6, 1),
+      row("https://shop.example.com/", 5, 1),
+    ],
+    "https://www.example.com",
+  );
+  expect(pages.map((page) => [page.label, page.impressions])).toEqual([
+    ["/", 40],
+    ["/about", 10],
+    ["shop.example.com/", 5],
+  ]);
+  expect(pages[0]).toMatchObject({ clicks: 2, ctr: 0.05, position: 3 });
+  const products = byPage(
+    ["?id=1", "?id=1&utm_source=x", "?gclid=abc&id=1", "?id=2"].map((query) => row(`https://example.com/product${query}`, 1, 1)),
+    "https://example.com",
+  );
+  expect(products.map((page) => [page.label, page.impressions])).toEqual([
+    ["/product?id=1", 3],
+    ["/product?id=2", 1],
+  ]);
+  expect(byPage([{ page: "/x", clicks: 0, impressions: 1, ctr: 0 }], "")).toMatchObject([
+    { label: "/x", impressions: 1 },
+  ]);
 });

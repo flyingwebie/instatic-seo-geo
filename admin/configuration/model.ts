@@ -2,6 +2,7 @@ import {
   normalizePath,
   parseOptions,
   type PageOptions,
+  type Profile,
   type SiteOptions,
 } from "../../src/config";
 
@@ -33,8 +34,16 @@ export function addPage(
 }
 export function removeProfile(options: SiteOptions, id: string): SiteOptions {
   return patchValues(options, {
-    profiles: options.profiles?.filter((profile) => profile.id !== id),
+    profiles: options.profiles
+      ?.filter((profile) => profile.id !== id)
+      .map((profile) =>
+        profile.worksFor === id
+          ? patchValues(profile, { worksFor: undefined })
+          : profile,
+      ),
     publisher: options.publisher === id ? undefined : options.publisher,
+    defaultAuthor:
+      options.defaultAuthor === id ? undefined : options.defaultAuthor,
     pages: Object.fromEntries(
       Object.entries(options.pages ?? {}).map(([path, page]) => [
         path,
@@ -47,6 +56,14 @@ export function removeProfile(options: SiteOptions, id: string): SiteOptions {
 }
 export const optionalText = (value: string): string | undefined =>
   value.trim() ? value : undefined;
+/** One address field changed; an address with nothing left in it is removed. */
+export function patchAddress(
+  address: Profile["address"],
+  patch: NonNullable<Profile["address"]>,
+): Profile["address"] {
+  const next = patchValues(address ?? {}, patch);
+  return Object.keys(next).length ? next : undefined;
+}
 export const lines = (value: string): string[] =>
   value
     .split(/\n/)

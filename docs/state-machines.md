@@ -12,30 +12,24 @@ This is how the plugin decides what to do and what to serve. It describes the co
 | ------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `unconfigured`      | no `siteUrl` setting                                                | 404 for every discovery URL (`/robots.txt` still answers)     | "Not set up" banner, next action `configure`                        |
 | `never-generated`   | `siteUrl` set, no `current` record, no matching `pending`           | 503 with `X-Seo-Geo-Reason: not-generated`                    | "Not generated yet", next action `generate`                         |
-| `generating`        | a `pending` record whose revision and configuration match the live settings | the previous `current` generation, if any and servable | "Generating", current phase and progress, next action `wait`        |
-| `outdated`          | `current` exists but its configuration or publication revision no longer matches live, or a `pending` exists that does not match | the stale `current` generation, if servable | "Update waiting", next action `generate`                            |
+| `generating`        | a `pending` record whose revision and configuration match the live settings | the previous `current` generation, if any | "Generating", current phase and progress, next action `wait`        |
+| `outdated`          | `current` exists but its configuration or publication revision no longer matches live, or a `pending` exists that does not match | the last `current` generation, limited to pages still published at the same address | "Update waiting", next action `generate`                            |
 | `ready`             | `current.configuration` matches live `configuration` **and** `current.revision` matches the live publication revision | the current generation's exports | "Up to date", next action `none`                                    |
 
-`serving` is a separate flag, always one of `exports` or `nothing`: the site is configured and the committed generation is **servable** under the settings saved now (see below). A site can be `outdated` while still `serving: exports` — the old generation keeps answering while a new one builds.
+`serving` is a separate flag, always one of `exports` or `nothing`: `exports` means the site is configured and a generation has committed. An `outdated` site is still `serving: exports`: the old generation keeps answering while a new one builds.
 
 ### The two fingerprints
 
 `fingerprints()` computes two hashes of the current settings:
 
-- **`exports`** — only `{ format: 2, origin, options, llms }`. These are the only settings that change what the sitemap, Markdown and `llms.txt` actually contain.
+- **`exports`** — only `{ format: 3, origin, options, llms }`. These are the only settings that change what the sitemap, Markdown and `llms.txt` actually contain.
 - **`configuration`** — `exports` plus `analytics` (if any tags are set) and `ogTemplate` (if the social image design is enabled). These two change published HTML, but not the exports themselves.
 
-A generation stores both (`Generation.exports`, `Generation.configuration`). `servable(generation, live)` decides whether its exports may still be served:
+A generation stores both (`Generation.exports`, `Generation.configuration`). Neither decides whether the exports are served: a committed generation always answers. They decide what has to be done again:
 
-```
-generation.exports !== undefined
-  ? generation.exports === live.exports
-  : generation.configuration === live.configuration || generation.configuration === live.exports
-```
-
-The fallback branch covers generations written before the split: when no analytics tags and no social-image design were ever set, `configuration` and `exports` were (and still are) the same string, so an old record is still recognised as servable. A **new** generation always carries `exports`, so it uses the strict check: only the four export-affecting settings matter.
-
-Practically: saving analytics tags or changing the social image design changes `configuration` but not `exports`, so `servable` stays true and the sitemap/Markdown/`llms.txt` keep serving the previous generation while the affected pages' HTML is refreshed underneath them. Saving `siteUrl`, `options` (which pages, redirects, languages, crawler rules…) or toggling `llmsEnabled` changes `exports`, so the generation stops being servable immediately and `/sitemap.xml` and friends 503 until a new one commits. `fresh` is stricter still — it requires the *whole* `configuration` fingerprint and the publication revision to match — and decides `ready` vs `outdated`.
+- `configuration` and the publication revision must both match live for the state to be `ready`; otherwise it is `outdated`.
+- When `configuration` still matches the last generation, unchanged pages are copied and only the changed ones are rendered and refreshed (see §2). When it doesn't, every page is generated again. `format` is part of the hash, so raising it regenerates every page once after an update.
+- `servable(generation, live)` compares the `exports` fingerprints. The `publish.html` filter uses it to decide whether a page being published may link to its Markdown copy. Generations from before the split have no `exports` and are compared by `configuration`.
 
 ### Transitions
 
@@ -48,7 +42,7 @@ stateDiagram-v2
     Generating --> Ready: batch reaches commit; configuration and revision match live
     Generating --> Outdated: settings saved or content republished while the batch is still running
     Ready --> Outdated: a setting is saved, or a published page changes revision
-    Outdated --> Outdated: exports keep serving the old generation when only analytics/social-image settings changed
+    Outdated --> Outdated: another setting is saved; the last generation keeps answering
 ```
 
 ### Failure policy
@@ -102,6 +96,12 @@ flowchart TD
     Commit --> Done([return done])
 ```
 
+### Copied pages
+
+A page keeps its stored document instead of being rendered again when all of these hold: the run is not a full one (same `configuration` as the last generation), the page's revision and address are unchanged, and its `dependencies` value is the same. `dependencies` (`pageDependencies` in `src/page.ts`) covers what a page takes from other pages: the names of the pages above it in the breadcrumbs, and which members of its translation group are published. Progress is saved after each copied page.
+
+Only changed pages get their published HTML refreshed, plus every page whose translation group gained or lost a member, because its `hreflang` links changed.
+
 ### Attempt counting and the skip policy
 
 Every step records an `Attempt { step, count, error?, at? }` **before** it runs, via `attempt()`. If the host kills the call mid-step (the 5-second synchronous-call limit, or a thrown error), the next call sees the same `pending.attempt.step` and increments `count` instead of starting fresh — this is how a step that silently dies gets noticed. A step that finishes successfully calls `advance()`, which resets the count for the *next* step to 0.
@@ -111,7 +111,7 @@ Every step records an `Attempt { step, count, error?, at? }` **before** it runs,
 | `documents` | Yes                                 | The page is left out of this generation's exports; recorded in `skipped` as a `documents` entry and surfaced as `generation.page-skipped` (error severity). |
 | `images`    | Yes                                 | The page keeps its own `og:image`; recorded as an `images` entry and surfaced as `generation.image-skipped` (warning).                                      |
 | `html`      | Never                               | Retried forever, one page at a time once the first attempt at an offset fails (`size = 1` instead of `3`).                                                  |
-| `commit`    | Never                               | Retried forever; nothing is skippable at commit — a cycle in redirects drops the remembered automatic redirects instead (a `redirects` skip entry), not a page. |
+| `commit`    | Never                               | Retried forever; no page is skippable at commit. Remembered automatic redirects that form a cycle are left out, one `redirects` skip entry per address; a cycle between saved redirects is an error. |
 
 ### Images: fast path, slow path, deferral
 
@@ -180,8 +180,8 @@ flowchart TD
     G -->|no| G1[404]
     G -->|yes, handled below| H
     F -->|yes| H[load current generation state]
-    H --> I{generation exists and servable?}
-    I -->|no| I1["503, Retry-After: 60, X-Seo-Geo-Reason: not-generated or settings-changed"]
+    H --> I{generation exists?}
+    I -->|no| I1["503, Retry-After: 60, X-Seo-Geo-Reason: not-generated"]
     I -->|yes| J{matches a computed redirect?}
     J -->|yes| J1[301 or 308 to its target]
     J -->|no| K{matches an indexable page's markdown path?}
@@ -200,9 +200,9 @@ flowchart TD
 | 200    | Image, key file, `robots.txt`, Markdown page, `llms.txt`, sitemap/sitemap index served | Content-specific `Content-Type`; discovery responses add `Cache-Control: no-store` |
 | 301/308 | A configured or stable-ID redirect resolves for this path                | `Location`                                                           |
 | 404    | No `siteUrl`, an unmanaged/unknown path with no matching redirect, or a managed path whose content doesn't exist | `Cache-Control: no-store`                                            |
-| 503    | A managed path is requested but there is no servable generation         | `Retry-After: 60`, `X-Seo-Geo-Reason: not-generated` (nothing has ever committed) or `settings-changed` (a generation exists but `servable` is false) |
+| 503    | A managed path is requested but no generation has ever committed         | `Retry-After: 60`, `X-Seo-Geo-Reason: not-generated` |
 
-`robots.txt` is built straight from settings (`configuration()` + `robotsTxt()`) and never touches generation state, so it answers even while the site is `unconfigured`-adjacent or mid-rebuild. Every other managed path is checked against the live `current` record and the live fingerprints on every request — `no-store` is set deliberately so a browser or CDN never caches a stale 503 or a stale sitemap past the next retraction.
+`robots.txt` is built straight from settings (`configuration()` + `robotsTxt()`) and never touches generation state, so it answers even while the site is `unconfigured`-adjacent or mid-rebuild. Every other managed path is checked against the live `current` record and the live routes on every request — `no-store` is set deliberately so a browser or CDN never caches a stale 503 or a stale sitemap past the next retraction.
 
 ## 6. IndexNow queue and backoff
 

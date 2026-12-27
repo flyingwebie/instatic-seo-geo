@@ -85,6 +85,20 @@ export function text(node: HtmlNode): string {
 }
 export const compactText = (node: HtmlNode): string =>
   text(node).replace(/\s+/g, " ").trim();
+/** Everything a visitor can read, header, navigation and footer included. */
+export function visibleText(node: HtmlNode): string {
+  const read = (current: HtmlNode): string => {
+    if (current.nodeName === "#text" && "value" in current) return current.value;
+    if (
+      isElement(current) &&
+      (hidden(current) ||
+        ["script", "style", "template", "noscript"].includes(current.tagName))
+    )
+      return "";
+    return children(current).map(read).join(" ");
+  };
+  return read(node).replace(/\s+/g, " ").trim();
+}
 export function parsePage(html: string): {
   document: HtmlDocument;
   main: HtmlElement;

@@ -142,11 +142,18 @@ export function llmsTxt(
 }
 
 export type Redirect = { from: string; to: string; status: 301 | 308 };
+/**
+ * The redirects to serve: remembered ones, renamed pages and the saved list,
+ * each pointing straight at a published page. Remembered redirects that would
+ * send visitors round in a loop with a newer one are left out and reported in
+ * `dropped`; a loop made only of saved redirects is a mistake and throws.
+ */
 export function redirectsFor(
   options: SiteOptions,
   previous: readonly GeneratedPage[],
   current: readonly GeneratedPage[],
   history: readonly Redirect[] = [],
+  dropped: string[] = [],
 ): Redirect[] {
   const paths = new Set(
     current.filter((page) => page.indexable).map((page) => page.path),
@@ -158,8 +165,10 @@ export function redirectsFor(
     if (old.indexable && next && next.path !== old.path)
       map.set(old.path, { from: old.path, to: next.path, status: 301 });
   }
+  const saved = new Set<string>();
   for (const redirect of options.redirects ?? []) {
     const from = normalizePath(redirect.from);
+    saved.add(from);
     map.set(from, {
       from,
       to: normalizePath(redirect.to),
@@ -167,19 +176,32 @@ export function redirectsFor(
     });
   }
   const results: Redirect[] = [];
-  for (const redirect of map.values()) {
-    if (paths.has(redirect.from)) continue; // Never replace existing published pages.
-    const visited = new Set([redirect.from]);
-    let target = redirect.to;
-    while (map.has(target) && !paths.has(target)) {
-      if (visited.has(target))
-        throw new Error(`Redirect cycle at ${redirect.from}`);
-      visited.add(target);
-      target = map.get(target)!.to;
+  for (const from of [...map.keys()]) {
+    if (paths.has(from)) continue; // Never replace existing published pages.
+    // Follow the chain to a published page. Each loop found on the way loses
+    // its remembered redirects, after which the chain is followed again.
+    for (;;) {
+      const redirect = map.get(from);
+      if (!redirect) break;
+      const visited = [from];
+      const seen = new Set(visited);
+      let target = redirect.to;
+      while (map.has(target) && !paths.has(target) && !seen.has(target)) {
+        visited.push(target);
+        seen.add(target);
+        target = map.get(target)!.to;
+      }
+      if (!seen.has(target)) {
+        if (paths.has(target)) results.push({ ...redirect, to: target });
+        break;
+      }
+      const remembered = visited
+        .slice(visited.indexOf(target))
+        .filter((path) => !saved.has(path));
+      if (!remembered.length) throw new Error(`Redirect cycle at ${from}`);
+      for (const path of remembered) map.delete(path);
+      dropped.push(...remembered);
     }
-    if (visited.has(target))
-      throw new Error(`Redirect cycle at ${redirect.from}`);
-    if (paths.has(target)) results.push({ ...redirect, to: target });
   }
   return results;
 }

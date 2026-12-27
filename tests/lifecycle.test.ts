@@ -38,7 +38,7 @@ function pendingRecord(
 function currentRecord(
   overrides: Partial<NonNullable<LifecycleInput["current"]>> = {},
 ): NonNullable<LifecycleInput["current"]> {
-  return { servable: true, fresh: true, ...overrides };
+  return { fresh: true, ...overrides };
 }
 
 describe("state: what a site owner sees for each generation record", () => {
@@ -69,24 +69,19 @@ describe("state: what a site owner sees for each generation record", () => {
     },
     {
       name: "a committed generation that still matches the published content and every setting is ready",
-      input: { configured: true, current: currentRecord({ servable: true, fresh: true }), now: NOW },
+      input: { configured: true, current: currentRecord(), now: NOW },
       expect: { state: "ready", serving: "exports" },
     },
     {
-      name: "a committed generation whose settings changed since it ran is outdated, even though it can still be served",
-      input: { configured: true, current: currentRecord({ servable: true, fresh: false }), now: NOW },
+      name: "a committed generation whose settings changed since it ran is outdated, and keeps answering meanwhile",
+      input: { configured: true, current: currentRecord({ fresh: false }), now: NOW },
       expect: { state: "outdated", serving: "exports" },
-    },
-    {
-      name: "a committed generation that can no longer be served under the current settings is outdated with nothing served",
-      input: { configured: true, current: currentRecord({ servable: false, fresh: false }), now: NOW },
-      expect: { state: "outdated", serving: "nothing" },
     },
     {
       name: "a fresh pending generation takes priority over an already-ready one, so the site is reported as generating, not ready",
       input: {
         configured: true,
-        current: currentRecord({ servable: true, fresh: true }),
+        current: currentRecord(),
         pending: pendingRecord(),
         now: NOW,
       },
@@ -116,7 +111,7 @@ describe("serving: whether /sitemap.xml, /llms.txt and /markdown/* answer right 
   const cases: Array<{ name: string; input: LifecycleInput; serving: Lifecycle["serving"] }> = [
     {
       name: "an unconfigured site serves nothing, even if an old generation could technically still be served",
-      input: { configured: false, current: currentRecord({ servable: true }), now: NOW },
+      input: { configured: false, current: currentRecord(), now: NOW },
       serving: "nothing",
     },
     {
@@ -125,14 +120,14 @@ describe("serving: whether /sitemap.xml, /llms.txt and /markdown/* answer right 
       serving: "nothing",
     },
     {
-      name: "a configured site whose committed generation is servable under the current settings serves exports",
-      input: { configured: true, current: currentRecord({ servable: true }), now: NOW },
+      name: "a configured site with an up-to-date generation serves exports",
+      input: { configured: true, current: currentRecord(), now: NOW },
       serving: "exports",
     },
     {
-      name: "a configured site whose committed generation can no longer be served serves nothing",
-      input: { configured: true, current: currentRecord({ servable: false }), now: NOW },
-      serving: "nothing",
+      name: "a configured site whose generation is behind its settings still serves the last exports",
+      input: { configured: true, current: currentRecord({ fresh: false }), now: NOW },
+      serving: "exports",
     },
   ];
 
@@ -390,7 +385,7 @@ describe("pages-skipped message: naming what was actually left out", () => {
     {
       name: "a reset redirect loop is reported as redirects, not as a page or image",
       skipped: [{ step: "redirects", path: "/old", message: "cycle" }],
-      text: "In the last run automatic redirects were reset. See Checks for the reasons.",
+      text: "In the last run automatic redirects that formed a loop were removed. See Checks for the reasons.",
     },
     {
       name: "a mix of skipped pages, images and redirects is reported together, in that order",
@@ -401,7 +396,7 @@ describe("pages-skipped message: naming what was actually left out", () => {
         { step: "redirects", path: "/old", message: "cycle" },
       ],
       text:
-        "In the last run 2 pages were left out of the sitemap and exports; social images could not be created for some pages, which keep their own image; automatic redirects were reset. See Checks for the reasons.",
+        "In the last run 2 pages were left out of the sitemap and exports; social images could not be created for some pages, which keep their own image; automatic redirects that formed a loop were removed. See Checks for the reasons.",
     },
   ];
 

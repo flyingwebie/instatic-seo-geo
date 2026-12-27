@@ -53,12 +53,13 @@ Full state/transition detail, including the two fingerprints and the batch pipel
 curl -i https://your-site.example.com/sitemap.xml
 ```
 
-A 503 carries `Retry-After: 60` and `X-Seo-Geo-Reason`: `not-generated` (nothing has ever committed) or `settings-changed` (a generation exists but isn't servable under the settings saved now — see the two fingerprints in `docs/state-machines.md` §1). `/robots.txt` never 503s: it is built from settings alone and ignores generation state entirely, so it's a reliable way to tell "plugin is up, generation is pending" from "plugin itself is broken."
+A 503 carries `Retry-After: 60` and `X-Seo-Geo-Reason: not-generated`: nothing has ever committed. Once a generation exists it keeps answering, whatever settings are saved. `/robots.txt` never 503s: it is built from settings alone and ignores generation state entirely, so it's a reliable way to tell "plugin is up, generation is pending" from "plugin itself is broken."
 
 ## Invariants that must not be broken
 
 - Stored record shapes (`current`, `pending`, `automation`, `og-index`, `indexnow-queue`, and anything under the `state` or `documents` storage collections) only ever gain **optional** fields (`Type.Optional`). Never remove, rename, or make a previously-optional field required — a record written by an older plugin version must still validate.
-- Exports (`/sitemap.xml`, `/llms.txt`, `/markdown/*`) are never served for a generation whose `exports` fingerprint doesn't match the live one. `servable()` is the only place that decides this; don't bypass it.
+- The last committed generation always answers `/sitemap.xml`, `/llms.txt`, `/markdown/*` and redirects, limited to pages still published at the same address. Saving a setting or publishing a page must never blank them.
+- A page is only copied from the last generation when its `dependencies` value matches (`pageDependencies` in `src/page.ts`). Anything a page takes from another page has to be part of that value; settings are covered by the `configuration` fingerprint.
 - The `current` pointer is committed **last**, after documents, images and HTML are all done and discovery files have been validated. A failed or interrupted batch must leave `current` exactly as it was.
 - HTML refresh is never skipped, even after repeated failures — it retries one page at a time instead. Documents and images may be skipped after `MAX_ATTEMPTS` (3); commit is never skipped.
 - Public URLs (`/sitemap.xml`, `/sitemaps/N.xml`, `/robots.txt`, `/markdown/<route>/index.md`, `/llms.txt`, `/og/<hash>.png`) and the response contracts in `src/adminSchemas.ts` are stable for existing integrations and admin clients; add fields, don't change what's already there.
