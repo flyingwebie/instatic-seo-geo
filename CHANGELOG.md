@@ -4,6 +4,34 @@ All notable changes to this plugin. Versions follow [Semantic Versioning](https:
 
 This plugin is **unofficial** and independently maintained.
 
+## [1.0.0-beta.8] - 2026-12-27
+
+### Added
+
+- **How often Google shows you in AI answers.** Performance has a new **Google AI answers** section for Search Console: times shown, clicks and click-through rate in AI Overviews and AI Mode, compared with the previous period, with a daily chart and the pages shown. Google has kept these figures since 18 May 2026 and gives no position or queries for them.
+- **Default article author.** Choose one person in Setup → Business & authors, and every article without its own author names them. The name must still be visible on the page: an article that doesn't show it gets a note in Checks instead of author data.
+- **A full description of the business.** Organisations and people can have a short description. Organisations can also have a legal name, VAT number, phone and address; people can have a job title and the organisation they work for. The company details go on the business's own page only, and only when they can be read there.
+- A published team page is linked to its person: it is marked as that person's profile page.
+
+### Changed
+
+- **Names search engines read no longer end in the site name.** Breadcrumbs and article headlines used the full browser title, such as "Five ways to plan | Example Blog". Breadcrumbs now drop the ending that repeats the site or business name, and an article's headline is the heading visitors see. The browser title itself is unchanged.
+- A Local business entry with the same name as the website publisher now describes one business instead of two.
+- A page's modified date stays the same when only its details for search engines changed and its words did not.
+
+### Fixed
+
+- A page copied from the last generation could keep an old name for the page above it in its breadcrumbs, or an old set of translations. Copying now also checks what a page takes from other pages.
+- When a page joined or left a group of translations, the other pages in the group kept their old language links until they were published again.
+- Automatic redirects that point at each other no longer stop a generation. The ones in the loop are left out and reported; a loop between redirects you saved yourself is still an error.
+- A generation interrupted while it was copying unchanged pages now continues from the last copied page instead of starting the group again.
+- Charts with very small numbers no longer label two different lines "1".
+
+### Upgrade note
+
+- Every page is generated again once after installing this version.
+- Settings that use the new fields (default author, description, company details, job title) are not readable by 1.0.0-beta.7 or earlier. Clear them before installing an older version.
+
 ## [1.0.0-beta.7] - 2026-11-26
 
 ### Fixed

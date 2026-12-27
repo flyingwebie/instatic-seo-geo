@@ -62,6 +62,8 @@ These three values let the plugin read Search Console data without you signing i
 
 Paste the **client ID**, **client secret** and **refresh token** into the plugin's Settings panel, check that **Search Console property** is filled in, and click **Save settings**. Then open the plugin page and fetch a report to confirm it works.
 
+The same access also covers **Google AI answers**, the section below the Search Console charts that shows how often your pages appeared in AI Overviews and AI Mode. Nothing extra needs switching on. It stays empty when Google has no AI figures for the period, and Google keeps none from before 18 May 2026.
+
 If a report later fails with an authorization error, the refresh token was revoked or expired. Repeat [step 2](#2-get-the-refresh-token) and paste the new token.
 
 ## Bing Webmaster API key
