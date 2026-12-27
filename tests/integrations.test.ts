@@ -319,6 +319,14 @@ test("Page lists add up the addresses of one page and keep other hosts apart", (
     ["shop.example.com/", 5],
   ]);
   expect(pages[0]).toMatchObject({ clicks: 2, ctr: 0.05, position: 3 });
+  const products = byPage(
+    ["?id=1", "?id=1&utm_source=x", "?gclid=abc&id=1", "?id=2"].map((query) => row(`https://example.com/product${query}`, 1, 1)),
+    "https://example.com",
+  );
+  expect(products.map((page) => [page.label, page.impressions])).toEqual([
+    ["/product?id=1", 3],
+    ["/product?id=2", 1],
+  ]);
   expect(byPage([{ page: "/x", clicks: 0, impressions: 1, ctr: 0 }], "")).toMatchObject([
     { label: "/x", impressions: 1 },
   ]);

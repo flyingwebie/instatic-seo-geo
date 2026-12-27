@@ -15,7 +15,7 @@ This plugin is **unofficial** and independently maintained.
 
 ### Changed
 
-- **Names search engines read no longer end in the site name.** Breadcrumbs and article headlines used the full browser title, such as "Five ways to plan | Example Blog". Breadcrumbs now drop the ending that repeats the site or business name, and an article's headline is the heading visitors see. The browser title itself is unchanged.
+- **Names search engines read no longer end in the site name.** Breadcrumbs and article headlines used the full browser title, such as "Five ways to plan | Example Blog". Breadcrumbs now drop what follows the last " | ", or an ending after a dash or dot that repeats the site or business name, and an article's headline is the heading visitors see. The browser title itself is unchanged.
 - A Local business entry with the same name as the website publisher now describes one business instead of two.
 - A page's modified date stays the same when only its details for search engines changed and its words did not.
 

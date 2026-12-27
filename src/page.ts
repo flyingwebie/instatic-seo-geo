@@ -170,6 +170,34 @@ export function cleanTitle(title: string, names: readonly string[]): string {
 }
 
 /** The path of the page a profile points at, when it is on this website. */
+/**
+ * Whether a phone number can be read in the text, in its international or its
+ * local form: "+353 21 123 4567", "+353 (0)21 123 4567" and "021 123 4567" are
+ * the same number. The whole number must match, so another area code does not.
+ */
+function showsPhone(text: string, phone: string): boolean {
+  const digits = phone.replace(/\(0\)/, "").replace(/\D/g, "").replace(/^00/, "");
+  if (digits.length < 5) return false;
+  const gap = "[\\s().\\-/]*";
+  const spaced = (value: string) => [...value].join(gap);
+  const international = /^\s*(\+|00)/.test(phone);
+  // The country code has one to three digits, and nothing marks where it ends.
+  const forms = [`(?:(?:\\+|00)${gap})?${spaced(digits)}`];
+  for (const length of [1, 2, 3]) {
+    const local = digits.slice(length);
+    if (!international || local.length < 7) continue;
+    forms.push(
+      `(?:\\+|00)${gap}${spaced(digits.slice(0, length))}${gap}0${gap}${spaced(local)}`,
+      `(?<!(?:\\+|00)\\d{1,3}${gap})0${gap}${spaced(local)}`,
+    );
+  }
+  if (!international)
+    forms.push(
+      `(?:\\+|00)${gap}\\d{1,3}${gap}0?${gap}${spaced(digits.replace(/^0/, ""))}`,
+    );
+  return new RegExp(`(?<!\\d)(?:${forms.join("|")})(?!\\d)`).test(text);
+}
+
 function profilePath(profile: Profile, origin: string): string | undefined {
   if (!profile.url) return undefined;
   try {
@@ -412,7 +440,10 @@ export function enrichPage(
     return typeof id === "string" ? id : fallback;
   };
   const websiteId = existingId("WebSite", origin + "/#website");
-  const pageId = existingId("WebPage", canonical + "#webpage");
+  const pageId = existingId(
+    "WebPage",
+    existingId("ProfilePage", canonical + "#webpage"),
+  );
   const breadcrumbId = existingId("BreadcrumbList", canonical + "#breadcrumbs");
   const profiles = options.profiles ?? [];
   const publisher = profiles.find(
@@ -453,7 +484,6 @@ export function enrichPage(
     const page = visibleText(parsed.body).toLowerCase();
     const shown = (value: string) =>
       page.includes(value.replace(/\s+/g, " ").trim().toLowerCase());
-    const digits = (value: string) => value.replace(/\D/g, "");
     const missing: string[] = [];
     const details: JsonObject = {};
     if (profile.legalName) {
@@ -465,8 +495,7 @@ export function enrichPage(
       else missing.push("VAT number");
     }
     if (profile.telephone) {
-      // "+353 1 234 5678" and "01 234 5678" are the same number.
-      if (digits(page).includes(digits(profile.telephone).slice(-7)))
+      if (showsPhone(page, profile.telephone))
         details.telephone = profile.telephone;
       else missing.push("telephone");
     }
@@ -476,20 +505,28 @@ export function enrichPage(
       ?.split(/\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-    const parts = [...(lines ?? []), locality, postalCode].filter(
-      (part) => part !== undefined,
-    );
-    if (parts.length) {
-      if (parts.every(shown))
+    // A region is often left off a printed address, so it alone does not hold
+    // back the rest.
+    const regionShown = !!region && shown(region);
+    // Nobody prints a two-letter country code. It follows the rest of the address.
+    const parts = [
+      ...(lines ?? []),
+      locality,
+      postalCode,
+      country && !/^[a-z]{2}$/i.test(country) ? country : undefined,
+    ].filter((part) => part !== undefined && part !== "");
+    if (parts.length || region || country) {
+      if ((parts.length || regionShown) && parts.every((part) => shown(part!))) {
         details.address = {
           "@type": "PostalAddress",
           ...(lines?.length ? { streetAddress: lines.join(", ") } : {}),
           ...(locality ? { addressLocality: locality } : {}),
-          ...(region ? { addressRegion: region } : {}),
+          ...(regionShown ? { addressRegion: region } : {}),
           ...(postalCode ? { postalCode } : {}),
           ...(country ? { addressCountry: country } : {}),
         };
-      else missing.push("address");
+        if (region && !regionShown) missing.push("region");
+      } else missing.push("address");
     }
     if (missing.length)
       finding(
@@ -544,7 +581,7 @@ export function enrichPage(
           }
         : {}),
       ...(profile.type === "Organization" &&
-      (business || profilePath(profile, origin) === context.path)
+      profilePath(profile, origin) === context.path
         ? businessDetails(profile)
         : {}),
     };

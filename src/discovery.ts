@@ -184,12 +184,14 @@ export function redirectsFor(
       const redirect = map.get(from);
       if (!redirect) break;
       const visited = [from];
+      const seen = new Set(visited);
       let target = redirect.to;
-      while (map.has(target) && !paths.has(target) && !visited.includes(target)) {
+      while (map.has(target) && !paths.has(target) && !seen.has(target)) {
         visited.push(target);
+        seen.add(target);
         target = map.get(target)!.to;
       }
-      if (!visited.includes(target)) {
+      if (!seen.has(target)) {
         if (paths.has(target)) results.push({ ...redirect, to: target });
         break;
       }

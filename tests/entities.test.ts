@@ -170,6 +170,56 @@ describe("Pages about a person or the business", () => {
     expect(node(home, "Organization")?.telephone).toBe("+353 21 123 4567");
     expect(codes(home)).not.toContain("business.details-not-visible");
   });
+  test("only the whole telephone number counts as visible", () => {
+    const seen = (text: string, telephone = "+353 21 123 4567") =>
+      !!node(
+        render("/", html("<h1>Welcome</h1>", "Home", text), options({ profiles: [{ ...profiles[0], telephone }, profiles[1]] })),
+        "Organization",
+      )?.telephone;
+    for (const text of ["+353 21 123 4567", "00353 21 1234567", "+353 (0)21 123-4567", "Call 021 123 4567 or 1800 1"])
+      expect(seen(text)).toBe(true);
+    for (const text of ["091 123 4567", "+44 21 123 4567", "+44 (0)21 123 4567", "12021 123 4567", "Unit 021 12 of 3, 4567", "021 123 45678"])
+      expect(seen(text)).toBe(false);
+    expect(seen("+353 21 123 4567", "021 123 4567")).toBe(true);
+    expect(seen("021 123 4567", "021 123 4567")).toBe(true);
+    expect(seen("+39 02 1234 5678", "+39 02 1234 5678")).toBe(true);
+    expect(seen("02 1234 5678", "+39 02 1234 5678")).toBe(true);
+    expect(seen("Cork", "ask us")).toBe(false);
+  });
+  test("a region is only published when it can be read on the page", () => {
+    const home = (address: object, text: string) =>
+      render("/", html("<h1>Welcome</h1>", "Home", text), options({ profiles: [{ ...profiles[0], address }, profiles[1]] }));
+    const address = { locality: "Cork", region: "Munster", country: "IE" };
+    const hidden = home(address, "Cork");
+    expect(node(hidden, "Organization")?.address).toEqual({ "@type": "PostalAddress", addressLocality: "Cork", addressCountry: "IE" });
+    expect(hidden.findings.find((item) => item.code === "business.details-not-visible")?.message).toContain("region");
+    expect(node(home(address, "Cork, Munster"), "Organization")?.address).toMatchObject({ addressRegion: "Munster" });
+    expect(node(home({ region: "Munster" }, "Munster"), "Organization")?.address).toEqual({ "@type": "PostalAddress", addressRegion: "Munster" });
+    const countryOnly = home({ country: "IE" }, "Cork");
+    expect(node(countryOnly, "Organization")?.address).toBeUndefined();
+    expect(codes(countryOnly)).toContain("business.details-not-visible");
+  });
+  test("company details stay off a page that only lists the local business", () => {
+    const page = render(
+      "/services",
+      html("<h1>Flying Web Solutions</h1><p>Cork, Ireland</p>", "Services", "VAT IE1020644DA"),
+      options({ pages: { "/services": { schemas: [{ type: "LocalBusiness", name: "Flying Web Solutions", address: "Cork, Ireland" }] } } }),
+    );
+    expect(node(page, "LocalBusiness")).toMatchObject({ address: "Cork, Ireland" });
+    expect(node(page, "LocalBusiness")?.vatID).toBeUndefined();
+  });
+  test("an authored profile page keeps its id everywhere", () => {
+    const page = render(
+      "/team/davide",
+      html("<h1>Davide Del Gatto</h1>", "Davide Del Gatto").replace(
+        "</head>",
+        `<script type="application/ld+json">{"@context":"https://schema.org","@type":"ProfilePage","@id":"#profile"}</script></head>`,
+      ),
+      options({ pages: { "/team/davide": { articleType: "Article" } } }),
+    );
+    expect(node(page, "ProfilePage")?.["@id"]).toBe("#profile");
+    expect(node(page, "Article")?.mainEntityOfPage).toEqual({ "@id": "#profile" });
+  });
   test("a local business with the publisher's name is one entry, any other stays separate", () => {
     const page = (name: string) =>
       render(

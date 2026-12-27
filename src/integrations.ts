@@ -81,10 +81,14 @@ export function totals(rows: readonly Metrics[]): Metrics {
     position: impressions ? weighted / impressions : 0,
   };
 }
+/** Query parameters that say where a visit came from, not which page it is. */
+const TRACKING =
+  /^(utm_.+|gclid|gclsrc|gbraid|wbraid|dclid|fbclid|msclkid|yclid|ttclid|twclid|li_fat_id|igshid|mc_cid|mc_eid|srsltid|_gl|_ga)$/i;
 /**
  * Search consoles report one page under several addresses: with and without
  * www, a trailing slash, or tracking tags. Adds those up into one entry per
- * page, labelled by its path. A page on another host keeps the host in its
+ * page, labelled by its path and any other query, which can name a page of its
+ * own (/product?id=1). A page on another host keeps the host in its
  * label, so a subdomain's home page is not mistaken for the site's own.
  */
 export function byPage(
@@ -104,7 +108,13 @@ export function byPage(
     let label = row.page;
     try {
       const url = new URL(row.page);
-      const path = url.pathname.replace(/\/+$/, "") || "/";
+      const query = url.search
+        .slice(1)
+        .split("&")
+        .filter((part) => part && !TRACKING.test(part.split("=")[0]!))
+        .join("&");
+      const path =
+        (url.pathname.replace(/\/+$/, "") || "/") + (query ? "?" + query : "");
       label = host(url) === own ? path : host(url) + path;
     } catch {
       // Not an address: shown as reported.
